@@ -409,9 +409,34 @@ notification with the app backgrounded → completion lands in state on reopen.
 Four things had to be right, and three of them fail silently:
 
 1. **Exact alarms.** Inexact carries a `window=+1h` on Android — verified in
-   `dumpsys alarm` — which would let a 9 am reminder arrive at 9:55. `USE_EXACT_ALARM`
-   is the permission Google designates for reminder apps; the core-function
-   justification holds here, and Play review expects it.
+   `dumpsys alarm` — which would let a 9 am reminder arrive at 9:55. The app originally
+   used `USE_EXACT_ALARM` for this. **Play rejects it**: the release form asks whether
+   the core function is 'alarm clock' or 'calendar', offers no other answer, and a
+   reminder app is neither. It now declares `SCHEDULE_EXACT_ALARM`, which Android 14+
+   withholds until the user grants it on a system settings page — so exactness is a
+   runtime fact, requested next to the notification prompt, with an inexact fallback so
+   scheduling can never throw `exact_alarms_not_permitted`.
+
+   Two consequences fall out of that, both verified on an emulator running Android 15:
+   the grant is made on a **system settings page while the app is backgrounded**, so
+   `didChangeAppLifecycleState` has to re-read it and reschedule — otherwise every
+   already-scheduled reminder keeps the `window=+1h` it was given under the old answer,
+   and the grant silently does nothing until the next cold start. And because a refusal
+   is now possible, Routines carries a notice saying which of the two things Android is
+   withholding, pitched to the damage. Without exact alarms a reminder still arrives,
+   just late — a quiet line and a button. Without the notification permission nothing
+   arrives at all, so that one is a bordered alert with its own heading. Neither is a
+   blocker: the grant is made in system Settings, and a modal that demands what the app
+   cannot give would only strand the user. Both carry a button, which is why
+   `MainActivity` exposes a `trueburn/settings` channel — a denied notification
+   permission cannot be re-prompted from Dart, so the app has to open the settings page
+   itself.
+
+   A third silence lives in `syncAll` itself: any time inside quiet hours (default
+   22:00–07:00) is dropped from the schedule entirely. That is correct behaviour and
+   wrong presentation — a 10:56 pm reminder registered **no alarm at all** while its card
+   still read "0 of 1 done today", which is indistinguishable from a broken notification.
+   The card now names the times quiet hours will swallow.
 2. **The plugin declares no receivers of its own.** v22 ships a manifest containing only
    permissions, so the app must declare `ScheduledNotificationReceiver`,
    `ActionBroadcastReceiver` and `ScheduledNotificationBootReceiver` itself. Without

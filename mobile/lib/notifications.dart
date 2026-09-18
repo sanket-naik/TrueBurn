@@ -14,7 +14,8 @@ library;
 
 import 'dart:io' show Platform;
 
-import 'package:flutter/foundation.dart' show debugPrint;
+import 'package:flutter/foundation.dart' show ValueNotifier, debugPrint;
+import 'package:flutter/services.dart' show MethodChannel;
 
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_timezone/flutter_timezone.dart';
@@ -57,6 +58,29 @@ const _iosPendingLimit = 60;
 /// `routineId|HH:MM` — enough for the app to apply the tick, small enough to be a
 /// payload string.
 String _payload(String routineId, String time) => '$routineId|$time';
+
+/// Whether Android will currently let us set an exact alarm.
+///
+/// Was once a certainty: the app declared `USE_EXACT_ALARM`, which is granted at install
+/// and cannot be revoked. Google restricts that permission to clock and calendar apps and
+/// rejects everyone else at review, so it is gone and `SCHEDULE_EXACT_ALARM` — a normal,
+/// revocable, *not* granted by default on Android 14+ — is what remains.
+///
+/// So exactness is now a runtime fact rather than a build-time one, and every schedule
+/// has to ask. Scheduling exactly without the grant throws `exact_alarms_not_permitted`,
+/// and an exception on this path is the expensive kind: the same shape of failure as the
+/// stripped notification icon, which hung the splash screen forever.
+bool _exactAllowed = false;
+
+/// Exact when permitted, inexact when not — never an exception.
+///
+/// Inexact alarms carry a **one-hour** delivery window on Android (verified in
+/// `dumpsys alarm`), so a 9 am reminder can arrive at 9:55. That is a real degradation
+/// of the premise that a schedule means something, and it is still enormously better
+/// than the alternative on this path, which is no reminder at all.
+AndroidScheduleMode get _androidMode => _exactAllowed
+    ? AndroidScheduleMode.exactAllowWhileIdle
+    : AndroidScheduleMode.inexactAllowWhileIdle;
 
 Future<void> _queue(String payload) async {
   final prefs = await SharedPreferences.getInstance();
@@ -135,6 +159,14 @@ class Notifications {
         description: 'Reminders you created.',
         importance: Importance.defaultImportance,
       ));
+      // Read, not requested: this only reports what Android already allows. The ask
+      // belongs with the notification prompt, where the user has context.
+      _exactAllowed = await _android.canScheduleExactNotifications() ?? false;
+      permissions.value = (
+        notifications: await _android.areNotificationsEnabled() ?? true,
+        exact: _exactAllowed,
+      );
+
       // The permission is *not* requested here — see `requestPermission` below.
     } else if (Platform.isIOS) {
       await _ios.initialize(
@@ -183,9 +215,72 @@ class Notifications {
     if (Platform.isAndroid) {
       // Android 13+ requires an explicit grant; without it nothing ever appears.
       await _android.requestNotificationsPermission();
+      // Android 14+ additionally withholds exact alarms until asked. This opens a system
+      // settings page rather than a dialog, which is why it waits for this moment — the
+      // user has just been told what reminders are for. Refusal costs punctuality, not
+      // the feature, so the result is recorded and never blocks.
+      if (!(await _android.canScheduleExactNotifications() ?? false)) {
+        await _android.requestExactAlarmsPermission();
+      }
+_exactAllowed = await _android.canScheduleExactNotifications() ?? false;
+      permissions.value = (
+        notifications: await _android.areNotificationsEnabled() ?? true,
+        exact: _exactAllowed,
+      );
     } else if (Platform.isIOS) {
       await _ios.requestPermissions(alert: true, badge: true);
     }
+  }
+
+  /// What the OS currently permits. Read by the Routines screen, which is where the
+  /// consequence of a refusal actually shows up.
+  ///
+  /// A notifier rather than a getter because both answers can change while the app is
+  /// backgrounded — the user is sent to a system settings page to give either one — so
+  /// anything displaying them has to be told, not asked once.
+  static final ValueNotifier<({bool notifications, bool exact})> permissions =
+      ValueNotifier((notifications: true, exact: true));
+
+  /// Open this app's notification settings.
+  ///
+  /// Needed because a denied notification permission cannot be re-requested: Android
+  /// returns false from the second prompt without showing anything, so the only route
+  /// back is Settings. Handled by a channel in MainActivity — see the comment there.
+  static Future<void> openNotificationSettings() async {
+    if (!Platform.isAndroid) return;
+    try {
+      await const MethodChannel('trueburn/settings')
+          .invokeMethod<bool>('openNotificationSettings');
+    } catch (e) {
+      // A settings page that will not open must not also take the app down.
+      debugPrint('openNotificationSettings failed: $e');
+    }
+  }
+
+  /// Send the user to the exact-alarm settings page. Returns once the page is launched,
+  /// not once they have decided — [refreshExactAllowed] on resume is what notices that.
+  static Future<void> openExactAlarmSettings() async {
+    if (Platform.isAndroid) await _android.requestExactAlarmsPermission();
+  }
+
+  /// Re-read whether Android will allow exact alarms, reporting whether it changed.
+  ///
+  /// The grant is made on a *system settings page*, not in a dialog, so it happens while
+  /// this app is backgrounded and nothing tells us about it. Without this the app keeps
+  /// the answer it learned at startup: a user who follows the prompt, flips the toggle
+  /// and comes back stays on inexact alarms until the next cold start — the grant looks
+  /// like it did nothing, which is worse than never having asked. Verified on an
+  /// emulator, where every alarm stayed at `window=+1h` after the toggle went on.
+  static Future<bool> refreshExactAllowed() async {
+    if (!_ready || !Platform.isAndroid) return false;
+    final now = await _android.canScheduleExactNotifications() ?? false;
+    permissions.value = (
+      notifications: await _android.areNotificationsEnabled() ?? true,
+      exact: now,
+    );
+    if (now == _exactAllowed) return false;
+    _exactAllowed = now;
+    return true;
   }
 
   /// Completions banked by the lock screen while the app was not running.
@@ -211,6 +306,15 @@ class Notifications {
       ('$routineId|$dow|$time').hashCode & 0x7FFFFFFF;
 
   /// Quiet hours normally wrap midnight (22:00 → 07:00), so the inside test flips.
+  /// Whether a reminder at [time] is inside quiet hours, and so will never be sent.
+  ///
+  /// Public because the schedule is not the only thing that needs the answer: a routine
+  /// whose time falls in here is silently dropped from [syncAll], and a card that does
+  /// not say so shows a reminder that will never arrive. Found the hard way — a 10:56 pm
+  /// reminder scheduled nothing at all, with the card still reading "0 of 1 done today".
+  static bool isQuiet(String time, String from, String to) =>
+      _quiet(time, from, to);
+
   static bool _quiet(String time, String from, String to) {
     final t = minsOf(time);
     final f = minsOf(from);
@@ -312,11 +416,8 @@ class Notifications {
                     showsUserInterface: false, cancelNotification: true),
               ]),
           payload: payload,
-          // Exact, deliberately. Inexact alarms carry a **one-hour** delivery window
-          // on Android — verified in `dumpsys alarm` — which would let a 9 am
-          // reminder arrive at 9:55 and quietly destroy the premise that the schedule
-          // means anything. USE_EXACT_ALARM is the permission for exactly this case.
-          scheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
+          // Exact when Android permits it — see `_androidMode`.
+          scheduleMode: _androidMode,
           matchDateTimeComponents: match,
         );
       } else if (Platform.isIOS) {
@@ -363,7 +464,7 @@ class Notifications {
           ],
         ),
         payload: _payload(r.id, time),
-        scheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
+        scheduleMode: _androidMode,
       );
     } else if (Platform.isIOS) {
       await _ios.zonedSchedule(

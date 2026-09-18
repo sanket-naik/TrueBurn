@@ -15,6 +15,13 @@ const Map<FormulaVariant, double> _intakeFloor = {
   FormulaVariant.mifflinFemale: 1200,
 };
 
+/// The lowest intake this profile should ever be steered towards.
+///
+/// Public because the floor is not only a clamp on the *target* — it is also the line
+/// below which an actual day's eating is worth flagging. The UI needs the same number
+/// the safety rule uses, and re-deriving it there would let the two drift apart.
+double intakeFloor(FormulaVariant v) => _intakeFloor[v]!;
+
 class IntakeTarget {
   /// kcal/day to aim for, after clamping. Null when no target may be shown.
   final double? kcal;

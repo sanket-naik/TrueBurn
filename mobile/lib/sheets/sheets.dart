@@ -1040,9 +1040,19 @@ class _RoutineSheetState extends State<_RoutineSheet> {
 
 // ------------------------------------------------------------------ settings
 
-Future<void> showSettingsSheet(BuildContext context, Store s) => showAppSheet(
+/// [focusQuietHours] scrolls straight to that section. The quiet-hours rule is met on
+/// the Routines card, not here, so a tap from there that dropped the user at the top of
+/// a long sheet would be an answer they still have to go looking for.
+Future<void> showSettingsSheet(
+  BuildContext context,
+  Store s, {
+  bool focusQuietHours = false,
+  bool focusAbout = false,
+}) =>
+    showAppSheet(
   context,
-  (ctx) => _SettingsSheet(s),
+  (ctx) => _SettingsSheet(s,
+      focusQuietHours: focusQuietHours, focusAbout: focusAbout),
   // Pinned. `showAppSheet` already provides the scroll view, so Done must not live
   // inside the scrolling content — settings is long enough that it would sit below
   // the fold on every phone.
@@ -1051,12 +1061,83 @@ Future<void> showSettingsSheet(BuildContext context, Store s) => showAppSheet(
 
 class _SettingsSheet extends StatefulWidget {
   final Store s;
-  const _SettingsSheet(this.s);
+  final bool focusQuietHours;
+  final bool focusAbout;
+  const _SettingsSheet(this.s,
+      {this.focusQuietHours = false, this.focusAbout = false});
   @override
   State<_SettingsSheet> createState() => _SettingsSheetState();
 }
 
 class _SettingsSheetState extends State<_SettingsSheet> {
+  final _quietKey = GlobalKey();
+  final _aboutKey = GlobalKey();
+
+  /// Briefly ringed after an arrival that scrolled here.
+  ///
+  /// Scrolling alone leaves the user to work out which of five near-identical panels
+  /// they were sent for — the sheet looks the same whether it moved or not. A highlight
+  /// that fades answers "this one" without leaving a permanent mark on the section.
+  bool _flash = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final target = widget.focusAbout ? _aboutKey : _quietKey;
+    if (!widget.focusQuietHours && !widget.focusAbout) return;
+    // After the first frame, so the section exists and the sheet's own scroll view is
+    // attached. Guarded on mounted because the sheet can be dismissed before it runs.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final ctx = target.currentContext;
+      if (!mounted || ctx == null) return;
+      Scrollable.ensureVisible(
+        ctx,
+        duration: const Duration(milliseconds: 320),
+        curve: Curves.easeOut,
+        alignment: 0.1,
+      ).then((_) {
+        // Not immediately. The post-frame callback runs on the sheet's *first* frame,
+        // while it is still sliding up — starting the highlight there spends most of it
+        // behind the entry animation, and the user watches it end rather than begin.
+        Future.delayed(const Duration(milliseconds: 420), () {
+          if (mounted) setState(() => _flash = true);
+        });
+      });
+    });
+  }
+
+  /// The highlight itself: full strength on arrival, gone by two seconds.
+  Widget _highlight({required bool active, required Widget child}) => _flash && active
+      ? TweenAnimationBuilder<double>(
+          tween: Tween(begin: 1, end: 0),
+          duration: const Duration(milliseconds: 2200),
+          // Holds at full strength for the first ~45%, then fades. A plain ease starts
+          // decaying instantly, which reads as a flicker rather than as "this one".
+          curve: const Interval(0.45, 1, curve: Curves.easeIn),
+          // Tear the wrapper down once it has faded. Left in place it keeps its border
+          // and padding — invisible, but 4.5px of inset that leaves this panel narrower
+          // than every other one on the sheet for the rest of the session.
+          onEnd: () {
+            if (mounted) setState(() => _flash = false);
+          },
+          builder: (ctx, t, inner) {
+            final c = AppTheme.of(ctx);
+            return Container(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(17),
+                border: Border.all(color: c.accent.withValues(alpha: t), width: 2.5),
+                // A tint as well as a ring: on a white panel a hairline alone is easy to
+                // miss in the second the eye spends arriving.
+                color: c.accent.withValues(alpha: t * 0.07),
+              ),
+              padding: const EdgeInsets.all(2),
+              child: inner,
+            );
+          },
+          child: child,
+        )
+      : child;
+
   late final TextEditingController _height = TextEditingController(
     text: widget.s.profile.heightCm.round().toString(),
   );
@@ -1076,7 +1157,10 @@ class _SettingsSheetState extends State<_SettingsSheet> {
   /// It used to be one flat column of controls 16px apart, which made three unrelated
   /// decisions look like one list — and a setting that changes your calorie target
   /// should not be indistinguishable from a theme toggle.
-  Widget _group(Palette c, String title, String info, List<Widget> children) => Panel(
+  Widget _group(Palette c, String title, String info, List<Widget> children,
+          {Key? key}) =>
+      Panel(
+    key: key,
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1174,7 +1258,9 @@ class _SettingsSheetState extends State<_SettingsSheet> {
           ),
           const SizedBox(height: 12),
 
-          _group(
+          _highlight(
+              active: widget.focusAbout,
+              child: _group(
             c,
             'About you',
             'Height and age feed the starting formula, and age also shapes the safety '
@@ -1223,7 +1309,8 @@ class _SettingsSheetState extends State<_SettingsSheet> {
               const SizedBox(height: 8),
               Text('$age years old', style: sans(c, size: 12, color: c.ink3)),
             ],
-          ),
+            key: _aboutKey,
+          )),
           const SizedBox(height: 12),
 
           _group(
@@ -1309,38 +1396,51 @@ class _SettingsSheetState extends State<_SettingsSheet> {
             c,
             'Starting estimate',
             'Only used for about three weeks, until there are enough weigh-ins to '
-                'measure you directly.',
+                'measure you directly. Mifflin–St Jeor uses different constants for '
+                'male and female bodies — the gap is around 200 kcal a day, which is why '
+                'it is asked rather than assumed.',
             [
+              // Was "Formula A" / "Formula B". Naming the input after the equation
+              // instead of the thing it describes made the control unanswerable: nobody
+              // knows which letter they are, and this is the single largest lever on the
+              // starting estimate. Coyness here bought nothing and cost ~200 kcal.
+              const Label('Body the formula assumes'),
+              const SizedBox(height: 8),
               SegControl<FormulaVariant>(
                 value: s.profile.formulaVariant,
                 onChanged: (v) =>
                     setState(() => s.setProfile(s.profile.copyWith(formulaVariant: v))),
                 options: const [
-                  (FormulaVariant.mifflinMale, 'Formula A'),
-                  (FormulaVariant.mifflinFemale, 'Formula B'),
+                  (FormulaVariant.mifflinMale, 'Male'),
+                  (FormulaVariant.mifflinFemale, 'Female'),
                 ],
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 14),
+              const Label('Daily activity'),
+              const SizedBox(height: 8),
               SegControl<ActivityLevel>(
                 value: s.profile.activityLevel,
                 onChanged: (v) =>
                     setState(() => s.setProfile(s.profile.copyWith(activityLevel: v))),
                 options: const [
-                  (ActivityLevel.sedentary, 'Sed.'),
+                  (ActivityLevel.sedentary, 'Desk'),
                   (ActivityLevel.light, 'Light'),
-                  (ActivityLevel.moderate, 'Mod.'),
-                  (ActivityLevel.active, 'Active'),
+                  (ActivityLevel.moderate, 'Active'),
+                  (ActivityLevel.active, 'Hard'),
                 ],
               ),
             ],
           ),
           const SizedBox(height: 12),
 
-          _group(
+          _highlight(
+              active: widget.focusQuietHours,
+              child: _group(
             c,
             'Quiet hours',
-            'Reminders inside this window are moved rather than silenced — a routine '
-                'you asked for should not vanish because it fell at a bad hour.',
+            'Reminders inside this window are not sent at all. This is on by default, '
+                'so a late reminder can go quiet without you ever having chosen it — '
+                'widen or narrow the window to change what gets through.',
             [
               Row(
                 children: [
@@ -1352,7 +1452,8 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                 ],
               ),
             ],
-          ),
+            key: _quietKey,
+          )),
           const SizedBox(height: 12),
 
           _group(

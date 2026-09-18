@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
+import '../core/targets.dart';
 import '../core/tdee.dart';
 import '../core/weight_trend.dart';
 import '../domain/clock.dart';
@@ -113,7 +114,16 @@ class _TodayScreenState extends State<TodayScreen> {
               const SizedBox(height: 10),
             ],
             PrimaryButton('Log your first weight',
-                onTap: () => showWeighSheet(context, s).then((_) => setState(() {}))),
+                onTap: () => showWeighSheet(context, s).then((_) async {
+                      // The weigh-in is what makes a target appear, so it is also the
+                      // first moment the placeholder height and age start doing damage.
+                      // Asking here costs one extra sheet on day one and saves a target
+                      // that was wrong from the beginning.
+                      if (mounted && s.hasWeight && !s.profileSet) {
+                        await showSettingsSheet(context, s, focusAbout: true);
+                      }
+                      if (mounted) setState(() {});
+                    })),
             const SizedBox(height: 10),
             Text(
               'No account, and nothing is sent to us. You can add food and water any '
@@ -149,9 +159,23 @@ class _TodayScreenState extends State<TodayScreen> {
     // whole screen exists to communicate. The meter already knew; the headline did not.
     final over = target != null && consumed > target;
 
+    // Under-eating is the other way to get today wrong, and until now the card had no
+    // way to say it: 400 kcal and 1700 kcal both rendered as an encouraging amount
+    // "left to eat". The line is the safety floor the target itself is clamped to, so
+    // the warning and the rule agree by construction rather than by coincidence.
+    //
+    // Only late in the day, and only once something is logged. Before evening everyone
+    // is under the floor, and an empty log is a logging gap — which the food card
+    // already asks about — not evidence that anyone skipped meals.
+    final floor = intakeFloor(s.profile.formulaVariant);
+    final under = target != null &&
+        consumed > 0 &&
+        consumed < floor &&
+        DateTime.now().hour >= 20;
+
     return [
       Panel(
-        borderColor: over ? c.warn.withValues(alpha: 0.5) : null,
+        borderColor: (over || under) ? c.warn.withValues(alpha: 0.5) : null,
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Expanded(
@@ -181,6 +205,28 @@ class _TodayScreenState extends State<TodayScreen> {
                 TextSpan(text: target.round().toString(), style: mono(c)),
               ])),
             ]),
+            const SizedBox(height: 14),
+            // Full width, under the figures it changes. This card holds the number people
+            // open the app to read, so making them scroll past it to act on it bought
+            // nothing — but the action belongs beside the numbers, not beside the chip.
+            // Filled, not outlined. A hairline-bordered white button on a white card is
+            // invisible next to the 44pt number above it — and this is the one thing the
+            // screen is asking you to do, so it should look like the answer rather than
+            // like a footnote.
+            PrimaryButton(
+              'Add food',
+              onTap: () => showFoodSheet(context, s, consumed, target)
+                  .then((_) => setState(() {})),
+            ),
+          ],
+          if (under) ...[
+            const SizedBox(height: 12),
+            Notice(
+              'Only $consumed kcal logged today — under the ${floor.round()} kcal floor '
+              'TrueBurn will not set a target below. If you ate more than this, the log '
+              'is missing it, and the measurement drifts with it.',
+              tone: 'warn',
+            ),
           ],
           const SizedBox(height: 12),
           Notice(switch (tdee.mode) {
@@ -198,6 +244,44 @@ class _TodayScreenState extends State<TodayScreen> {
           }),
         ]),
       ),
+      // Everything above this line is computed from a height and an age the user has
+      // never seen. 175 cm and born 1994 are placeholders that exist so the app can show
+      // a number on day one — but Mifflin–St Jeor is *made* of height, age and sex, so
+      // for anyone else the expenditure, and the target under it, describes a stranger.
+      // Estimating is fine and is labelled; estimating from invented inputs without
+      // saying so is not.
+      if (!s.profileSet) ...[
+        const SizedBox(height: 18),
+        Panel(
+          borderColor: c.warn.withValues(alpha: 0.5),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [
+              Icon(Icons.person_outline, size: 18, color: c.warn),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text('This is not your body yet',
+                    style: TextStyle(
+                        fontSize: 15, fontWeight: FontWeight.w700, color: c.warn)),
+              ),
+            ]),
+            const SizedBox(height: 8),
+            Text(
+              'That ${tdee.kcal.round()} kcal is worked out from a placeholder '
+              '${s.profile.heightCm.round()} cm and year of birth '
+              '${s.profile.birthYear} — not from you. Height, age and sex are the whole '
+              'of the starting formula, so until they are yours the target above is a '
+              'guess about someone else.',
+              style: TextStyle(fontSize: 12.5, color: c.ink2, height: 1.45),
+            ),
+            const SizedBox(height: 12),
+            PrimaryButton(
+              'Set height and age',
+              onTap: () => showSettingsSheet(context, s, focusAbout: true)
+                  .then((_) => setState(() {})),
+            ),
+          ]),
+        ),
+      ],
       if (spanDays < measureFull) ...[
         const SizedBox(height: 18),
         Panel(
@@ -416,13 +500,16 @@ class _TodayScreenState extends State<TodayScreen> {
               Text('Food', style: cardTitle(c)),
               Text(
                 todays.isEmpty
-                    ? 'Nothing logged yet'
+                    // "Nothing logged yet" reads as a state of the app. "today" makes it
+                    // a state of *your day*, which is the thing that needs acting on —
+                    // the log resets every morning and the card never said so.
+                    ? 'Nothing logged today'
                     : '$consumed kcal · ${todays.length} item${todays.length == 1 ? '' : 's'}',
-                style: sans(c, size: 12, color: c.ink3),
+                style: sans(c, size: 12, color: todays.isEmpty ? c.warn : c.ink3),
               ),
             ]),
           ),
-          Pill('Add',
+          Pill(todays.isEmpty ? 'Add today' : 'Add',
               tone: c.accent,
               onTap: () => showFoodSheet(context, s, consumed, target)
                   .then((_) => setState(() {}))),
@@ -438,6 +525,11 @@ class _TodayScreenState extends State<TodayScreen> {
   Widget _waterCard(Palette c, int targetMl) {
     final ml = s.waterMl;
     final fromRoutines = ml - s.manualWaterMl;
+
+    // Same rule as the energy card: only late in the day, because a half-full glass at
+    // nine in the morning is not a shortfall. Half the target with the evening gone is.
+    final behind =
+        s.hasWeight && DateTime.now().hour >= 20 && ml < targetMl * 0.5;
 
     return Container(
       decoration: BoxDecoration(
@@ -465,6 +557,13 @@ class _TodayScreenState extends State<TodayScreen> {
                   ? 'of ${(targetMl / 1000).toStringAsFixed(2)} L'
                   : 'no target until you weigh in',
                   style: sans(c, size: 12.5)),
+              // A warning border fought the wave, which bleeds to all four edges — the
+              // card is the one piece of the screen with its own artwork, and ringing it
+              // in amber read as damage rather than as a nudge. The shortfall belongs on
+              // the number line, beside the figures it is about.
+              if (behind)
+                Text('behind for this hour',
+                    style: sans(c, size: 12.5, color: c.warn)),
               if (fromRoutines > 0)
                 // Appears the instant a reminder is ticked, often while the card is
                 // being looked at.

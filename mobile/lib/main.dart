@@ -137,6 +137,14 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
       // A Done tapped on the lock screen was banked by a background isolate; this is
       // where it lands in state.
       widget.store.applyPendingTicks();
+      // The exact-alarm grant is given on a system settings page while this app is
+      // backgrounded, so resuming is the only moment we can notice it. Every already
+      // scheduled reminder was set inexact under the old answer, so they have to be
+      // rewritten — the grant is worthless if it only applies to routines created after
+      // it. Only on a genuine change, so the common resume stays free.
+      Notifications.refreshExactAllowed().then((changed) {
+        if (changed) widget.store.syncNotifications();
+      });
     }
   }
 

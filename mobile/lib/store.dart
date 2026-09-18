@@ -67,6 +67,14 @@ class Store extends ChangeNotifier {
     goal: LoseGoal(0.5),
   );
 
+  /// Whether the height, year of birth and sex behind the formula are the user's own.
+  ///
+  /// They start as placeholders — 175 cm, born 1994, male — because the app has to put
+  /// *something* in to show a number at all. That is a defensible default and an
+  /// indefensible silence: expenditure, and therefore the target, is computed from them,
+  /// so until this is true the headline figure belongs to an invented person.
+  bool profileSet = false;
+
   List<WeighIn> weighIns = [];
   List<Entry> entries = [];
   List<Routine> routines = [];
@@ -295,6 +303,7 @@ class Store extends ChangeNotifier {
         'profile': {
           'heightCm': profile.heightCm,
           'birthYear': profile.birthYear,
+          'profileSet': profileSet,
           'variant': profile.formulaVariant.name,
           'activity': profile.activityLevel.name,
           'goal': switch (profile.goal) {
@@ -320,6 +329,10 @@ class Store extends ChangeNotifier {
   void _decode(Map<String, dynamic> j) {
     final p = j['profile'] as Map<String, dynamic>;
     final g = p['goal'] as Map<String, dynamic>;
+    // Absent in states written before this flag existed. Those users already answered
+    // the question or chose not to, and re-prompting them would be noise — so an old
+    // state counts as set.
+    profileSet = p['profileSet'] as bool? ?? true;
     profile = Profile(
       heightCm: (p['heightCm'] as num).toDouble(),
       birthYear: p['birthYear'] as int,
@@ -560,7 +573,12 @@ class Store extends ChangeNotifier {
 
   void setTheme(ThemeChoice t) => _set(() => theme = t);
   void markTourSeen() => _set(() => tourSeen = true);
-  void setProfile(Profile p) => _set(() => profile = p);
+  void setProfile(Profile p) => _set(() {
+        profile = p;
+        // Touching any of it is the confirmation. Nothing else can mark it, because
+        // nothing else proves a human looked at the numbers.
+        profileSet = true;
+      });
   void setQuiet(String from, String to) => _setAndReschedule(() {
         quietFrom = from;
         quietTo = to;

@@ -23,6 +23,114 @@ class RoutinesScreen extends StatefulWidget {
 class _RoutinesScreenState extends State<RoutinesScreen> {
   Store get s => widget.store;
 
+  /// Says what Android is currently withholding — and only while it is withholding it.
+  ///
+  /// Deliberately **not** a blocker. The two refusals have very different costs and a
+  /// modal that treats them alike would be lying about one of them: without the
+  /// notification permission a reminder never appears at all, whereas without exact
+  /// alarms it appears, just up to an hour late. Blocking the tab would also strand the
+  /// user, since neither permission can be granted from inside the app — and a screen
+  /// that demands something it cannot offer is worse than one that explains.
+  ///
+  /// It lives above the routine list rather than in Settings because this is the screen
+  /// whose promise is broken, and it disappears by itself the moment the grant lands.
+  Widget _permissionNotice() =>
+      ValueListenableBuilder<({bool notifications, bool exact})>(
+        valueListenable: Notifications.permissions,
+        builder: (context, p, _) {
+          if (p.notifications && p.exact) return const SizedBox.shrink();
+
+          // No notifications: every routine below this line is inert, so this is the one
+          // place in the app that gets to shout. A soft Notice was tried first and read
+          // as a tip — the wrong register for "nothing on this screen works".
+          if (!p.notifications) {
+            final c = AppTheme.of(context);
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 16),
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.fromLTRB(14, 13, 14, 14),
+                decoration: BoxDecoration(
+                  color: c.warnSoft,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: c.warn, width: 1.5),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.notifications_off_rounded, size: 18, color: c.warn),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Reminders are switched off',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w700,
+                              color: c.warn,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Android is blocking notifications for TrueBurn, so nothing below '
+                      'will reach you. The schedule still runs and completions still '
+                      'count — you just have to open the app to see them.',
+                      style: TextStyle(fontSize: 12.5, color: c.ink2, height: 1.45),
+                    ),
+                    const SizedBox(height: 12),
+                    Material(
+                      color: c.warn,
+                      borderRadius: BorderRadius.circular(10),
+                      child: InkWell(
+                        onTap: Notifications.openNotificationSettings,
+                        borderRadius: BorderRadius.circular(10),
+                        child: Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          alignment: Alignment.center,
+                          child: Text(
+                            'Turn on notifications',
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                              color: c.onAccent,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }
+
+          // Exact alarms only: quieter, because the reminders do arrive. This one the
+          // app can fix, so it comes with the button rather than an instruction.
+          return const Padding(
+            padding: EdgeInsets.only(bottom: 14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Notice(
+                  'Reminders may arrive up to an hour late. Android holds them back '
+                  'unless exact timing is allowed.',
+                ),
+                SizedBox(height: 9),
+                SecondaryButton(
+                  'Allow exact timing',
+                  onTap: Notifications.openExactAlarmSettings,
+                ),
+              ],
+            ),
+          );
+        },
+      );
+
   @override
   Widget build(BuildContext context) {
     final c = AppTheme.of(context);
@@ -132,6 +240,8 @@ class _RoutinesScreenState extends State<RoutinesScreen> {
           ),
           const SizedBox(height: 18),
         ],
+
+        _permissionNotice(),
 
         Row(
           children: [
@@ -283,11 +393,54 @@ class _RoutinesScreenState extends State<RoutinesScreen> {
     final denom = math.max(tracked, r.done.length);
     final pct = r.elapsed / (r.totalDays == 0 ? 1 : r.totalDays) * 100;
 
+    // Times this card promises but the schedule will never send. Quiet hours drop them
+    // in syncAll without a word, so the card has to say it or the routine simply looks
+    // broken — which is exactly how it was found.
+    final muted = r.times
+        .where((t) => Notifications.isQuiet(t, s.quietFrom, s.quietTo))
+        .toList();
+
     return Panel(
       borderColor: miss.isNotEmpty ? c.warn : null,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (muted.isNotEmpty) ...[
+            // Tappable, because naming the cause is only half an answer: quiet hours are
+            // on by default and live in Settings, so a user who never set them has no
+            // reason to look there. The warning is the only place they will meet this
+            // rule, which makes it the right place to change it from.
+            InkWell(
+              onTap: () => showSettingsSheet(context, s, focusQuietHours: true)
+                  .then((_) => setState(() {})),
+              borderRadius: BorderRadius.circular(8),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(Icons.bedtime_outlined, size: 15, color: c.warn),
+                    const SizedBox(width: 7),
+                    Expanded(
+                      child: Text(
+                        muted.length == r.times.length
+                            ? 'Quiet hours (${ampm(s.quietFrom)}–${ampm(s.quietTo)}) '
+                                'silence this routine — it will not notify. '
+                                'Tap to change them.'
+                            : '${muted.map(ampm).join(', ')} falls inside quiet hours '
+                                '(${ampm(s.quietFrom)}–${ampm(s.quietTo)}) and will not '
+                                'notify. Tap to change them.',
+                        style: TextStyle(fontSize: 12, color: c.warn, height: 1.4),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Icon(Icons.chevron_right, size: 16, color: c.warn),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 11),
+          ],
           InkWell(
             onTap: () =>
                 showRoutineSheet(context, s, r, false).then((_) => setState(() {})),

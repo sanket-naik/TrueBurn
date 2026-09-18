@@ -31,7 +31,13 @@ plugins {
 
 android {
     namespace = "com.funnudge.trueburn"
-    compileSdk = flutter.compileSdkVersion
+    // PINNED, not inherited. `flutter.compileSdkVersion` reads a constant compiled
+    // into whichever Flutter SDK is installed on the build machine — 3.47.0 hardcodes
+    // 36 in FlutterExtension.kt — so leaving it inherited makes what ships a property
+    // of this Mac rather than of this repository. Hairline shipped that way and it is
+    // written up in its HANDOFF §13: targetSdk was Unity's "Auto" and Play compliance
+    // moved whenever the toolchain did.
+    compileSdk = 36
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
@@ -47,8 +53,19 @@ android {
         applicationId = "com.funnudge.trueburn"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
-        minSdk = flutter.minSdkVersion
-        targetSdk = flutter.targetSdkVersion
+        // Same reason as compileSdk above. These are the values the shipped
+        // build actually used — verified by badging app-release.apk, not assumed —
+        // so pinning them changes nothing today and stops a Flutter upgrade from
+        // changing it silently tomorrow.
+        //
+        //   minSdk 24  — Android 7.0. Below 26 flutter_local_notifications needs
+        //                java.time desugaring, which is why isCoreLibraryDesugaring
+        //                is enabled above. Raising this to 26 would let that go.
+        //   targetSdk 36 — Play requires a recent target to accept an upload at all,
+        //                and the requirement rises every year. When it moves, it
+        //                moves HERE, deliberately.
+        minSdk = 24
+        targetSdk = 36
         // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
         // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
         // You can force using the value of versionCode by specifying the `-P force-version-code-ignoring-abi=true`
