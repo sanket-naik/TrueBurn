@@ -13,7 +13,9 @@ import '../domain/insights.dart';
 import '../domain/routine.dart';
 import '../store.dart';
 import '../theme.dart';
+import '../widgets/motion.dart';
 import '../widgets/primitives.dart';
+import '../widgets/ruler.dart';
 
 const _pad = EdgeInsets.fromLTRB(18, 12, 18, 24);
 
@@ -25,18 +27,18 @@ InputDecoration _dec(Palette c, String hint) => InputDecoration(
   hintStyle: TextStyle(color: c.ink3),
   filled: true,
   fillColor: c.sunken,
-  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
   border: OutlineInputBorder(
-    borderRadius: BorderRadius.circular(10),
+    borderRadius: BorderRadius.circular(14),
     borderSide: BorderSide(color: c.line),
   ),
   enabledBorder: OutlineInputBorder(
-    borderRadius: BorderRadius.circular(10),
-    borderSide: BorderSide(color: c.line),
+    borderRadius: BorderRadius.circular(14),
+    borderSide: BorderSide(color: c.line.withValues(alpha: 0.7)),
   ),
   focusedBorder: OutlineInputBorder(
-    borderRadius: BorderRadius.circular(10),
-    borderSide: BorderSide(color: c.accent),
+    borderRadius: BorderRadius.circular(14),
+    borderSide: BorderSide(color: c.accent, width: 1.6),
   ),
 );
 
@@ -102,17 +104,6 @@ class _WeighSheetState extends State<_WeighSheet> {
     }
   }
 
-  /// Steppers write through the controller, so the field always shows the live value.
-  void _bump(double delta) {
-    final next = ((v + delta) * 10).round() / 10;
-    setState(() {
-      v = next.clamp(_minKg, _maxKg);
-      _beforeEdit = v;
-      _rejected = false;
-      _ctl.text = v.toStringAsFixed(1);
-    });
-  }
-
   /// Typing moves the value live so the trend preview below tracks it — but the text is
   /// left exactly as typed. Rewriting it mid-entry fights the cursor and makes "8"
   /// impossible to get through on the way to "82".
@@ -159,76 +150,69 @@ class _WeighSheetState extends State<_WeighSheet> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text('Log weight', style: _title(c)),
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              Pill(
-                '−',
-                semanticLabel: 'Decrease by 0.1 kilograms',
-                onTap: () => _bump(-0.1),
-              ),
-              Expanded(
-                child: Column(
-                  children: [
-                    // The number *is* the input. Steppers alone meant thirty taps to go from
-                    // 75 to 82, and there was no way to type at all.
-                    IntrinsicWidth(
-                      child: TextField(
-                        controller: _ctl,
-                        focusNode: _focus,
-                        textAlign: TextAlign.center,
-                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                        inputFormatters: [
-                          FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
-                        ],
-                        textInputAction: TextInputAction.done,
-                        onChanged: _typed,
-                        onSubmitted: (_) => _focus.unfocus(),
-                        style: display(c, size: 30),
-                        cursorColor: c.accent,
-                        decoration: InputDecoration(
-                          isDense: true,
-                          contentPadding: const EdgeInsets.symmetric(vertical: 4),
-                          enabledBorder: UnderlineInputBorder(
-                            borderSide: BorderSide(color: c.line),
-                          ),
-                          focusedBorder: UnderlineInputBorder(
-                            borderSide: BorderSide(color: c.accent, width: 2),
-                          ),
-                        ),
+          const SizedBox(height: 10),
+          // The number *is* the input — tap it to type. The ruler under it is the fast
+          // way; the field is there for anyone who would rather use the keyboard.
+          Center(
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
+              children: [
+                IntrinsicWidth(
+                  child: TextField(
+                    controller: _ctl,
+                    focusNode: _focus,
+                    textAlign: TextAlign.center,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    inputFormatters: [
+                      FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
+                    ],
+                    textInputAction: TextInputAction.done,
+                    onChanged: _typed,
+                    onSubmitted: (_) => _focus.unfocus(),
+                    style: display(c, size: 52),
+                    cursorColor: c.accent,
+                    decoration: InputDecoration(
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(vertical: 2),
+                      border: InputBorder.none,
+                      enabledBorder: InputBorder.none,
+                      focusedBorder: UnderlineInputBorder(
+                        borderSide: BorderSide(color: c.accent, width: 2),
                       ),
                     ),
-                    const SizedBox(height: 3),
-                    // The hint retires once they have used the field — it is scaffolding for
-                    // the first weigh-in, not a permanent label.
-                    Text(
-                      _touched ? 'kg' : 'kg  ·  tap to type',
-                      style: sans(c, size: 11.5, color: c.ink3),
-                    ),
-                  ],
-                ),
-              ),
-              Pill(
-                '+',
-                semanticLabel: 'Increase by 0.1 kilograms',
-                onTap: () => _bump(0.1),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              for (final d in const [-1.0, -0.5, 0.5, 1.0]) ...[
-                Expanded(
-                  child: Pill(
-                    '${d > 0 ? '+' : ''}$d',
-                    monoFont: true,
-                    onTap: () => _bump(d),
                   ),
                 ),
-                if (d != 1.0) const SizedBox(width: 6),
+                const SizedBox(width: 6),
+                Text('kg', style: display(c, size: 20, color: c.ink3)),
               ],
-            ],
+            ),
+          ),
+          // The hint retires once they have used the field — it is scaffolding for the
+          // first weigh-in, not a permanent label.
+          Center(
+            child: AnimatedOpacity(
+              opacity: _touched ? 0 : 1,
+              duration: motion(context, Dur.base),
+              child: Text('drag the ruler, or tap the number to type',
+                  style: sans(c, size: 11.5, color: c.ink3)),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Ruler(
+            value: v,
+            min: _minKg,
+            max: _maxKg,
+            step: 0.1,
+            onChanged: (x) => setState(() {
+              v = x;
+              _beforeEdit = v;
+              _rejected = false;
+              _touched = true;
+              if (_focus.hasFocus) _focus.unfocus();
+              _ctl.text = v.toStringAsFixed(1);
+            }),
           ),
           // Weight is the input every other number derives from, so a slipped digit
           // corrupts the expenditure measurement for weeks — and unlike a mistyped
@@ -325,7 +309,12 @@ class _WeighSheetState extends State<_WeighSheet> {
                     // Commit explicitly: tapping Save while the field still has focus would
                     // otherwise save the value from before the last keystroke.
                     _commit();
-                    widget.s.logWeight(v);
+                    final kg = v;
+                    final u = widget.s.undoable(() => widget.s.logWeight(kg));
+                    Haptics.success();
+                    showUndo(context, 'Weight ${loggedToday ? 'updated' : 'saved'} · '
+                        '${kg.toStringAsFixed(1)} kg', u.revert,
+                        icon: Icons.monitor_weight_outlined);
                     Navigator.pop(context);
                   },
                 ),
@@ -342,15 +331,22 @@ class _WeighSheetState extends State<_WeighSheet> {
 
 Future<void> showFoodSheet(BuildContext context, Store s, int consumed, double? target) {
   final key = GlobalKey<_FoodSheetState>();
+  final browsing = ValueNotifier(true);
   return showAppSheet(
     context,
-    (ctx) => _FoodSheet(s, consumed, target, key: key),
+    (ctx) => _FoodSheet(s, consumed, target, browsing, key: key),
     // The sheet owns its own lazy list, so it must not be wrapped in another scroll
     // view — see showAppSheet.
     scrollable: false,
-    // Pinned so it is reachable without scrolling the whole catalogue.
-    footer: (ctx) =>
-        SecondaryButton('+ Add your own food', onTap: () => key.currentState?.openCustom()),
+    // Pinned so it is reachable without scrolling the whole catalogue — and only
+    // while browsing: once a food is picked it was a second, competing action under
+    // the one the screen is about.
+    footerVisible: browsing,
+    footer: (ctx) => SecondaryButton('Add your own food',
+        icon: Icons.edit_note_rounded, onTap: () => key.currentState?.openCustom()),
+    // Not disposed when the future completes: that happens at pop, while the footer
+    // is still mounted for the exit animation and still listening. It holds nothing
+    // but listeners, and goes with the sheet.
   );
 }
 
@@ -358,7 +354,8 @@ class _FoodSheet extends StatefulWidget {
   final Store s;
   final int consumed;
   final double? target;
-  const _FoodSheet(this.s, this.consumed, this.target, {super.key});
+  final ValueNotifier<bool> browsing;
+  const _FoodSheet(this.s, this.consumed, this.target, this.browsing, {super.key});
   @override
   State<_FoodSheet> createState() => _FoodSheetState();
 }
@@ -375,23 +372,34 @@ class _FoodSheetState extends State<_FoodSheet> {
   bool customOpen = false;
   final nameCtl = TextEditingController();
   final kcalCtl = TextEditingController();
+  final _search = TextEditingController();
 
   @override
   void dispose() {
     nameCtl.dispose();
     kcalCtl.dispose();
+    _search.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final c = AppTheme.of(context);
+    // Told after the frame, never during it: the footer is built by the sheet around
+    // this widget, and notifying it mid-build is a setState during build.
+    final browse = pick == null && !customOpen;
+    if (widget.browsing.value != browse) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) widget.browsing.value = browse;
+      });
+    }
 
     if (customOpen) {
       final kc = int.tryParse(kcalCtl.text) ?? 0;
       return Padding(
         padding: _pad,
         child: Column(
+          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text('Add your own', style: _title(c)),
@@ -436,7 +444,12 @@ class _FoodSheetState extends State<_FoodSheet> {
                     onTap: nameCtl.text.trim().isEmpty || kc <= 0
                         ? null
                         : () {
-                            widget.s.addCustomFood(nameCtl.text, kc);
+                            final name = nameCtl.text.trim();
+                            final u = widget.s
+                                .undoable(() => widget.s.addCustomFood(name, kc));
+                            Haptics.light();
+                            showUndo(context, 'Saved and added $name · $kc kcal', u.revert,
+                                icon: Icons.restaurant_rounded);
                             Navigator.pop(context);
                           },
                   ),
@@ -454,6 +467,9 @@ class _FoodSheetState extends State<_FoodSheet> {
       return Padding(
         padding: _pad,
         child: Column(
+          // Shrink-wrapped: the sheet is sized by its content, and a full-height
+          // column left the quantity step floating in a sheet built for the list.
+          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
@@ -467,33 +483,7 @@ class _FoodSheetState extends State<_FoodSheet> {
               ],
             ),
             const SizedBox(height: 16),
-            Row(
-              children: [
-                Pill(
-                  '−',
-                  semanticLabel: 'Less',
-                  onTap: () =>
-                      setState(() => qty = math.max(0.5, qty <= 2 ? qty - 0.5 : qty - 1)),
-                ),
-                Expanded(
-                  child: Column(
-                    children: [
-                      Num(
-                        qty % 1 == 0 ? qty.toInt().toString() : qty.toStringAsFixed(1),
-                        size: 20,
-                      ),
-                      Text('× ${pick!.u}', style: sans(c, size: 11.5, color: c.ink3)),
-                    ],
-                  ),
-                ),
-                Pill(
-                  '+',
-                  semanticLabel: 'More',
-                  onTap: () =>
-                      setState(() => qty = math.min(20, qty < 2 ? qty + 0.5 : qty + 1)),
-                ),
-              ],
-            ),
+            _QtyStepper(qty: qty, unit: pick!.u, onChanged: (v) => setState(() => qty = v)),
             const SizedBox(height: 16),
             // Show where this lands before committing, so the decision is informed rather
             // than something you check afterwards and regret.
@@ -513,7 +503,10 @@ class _FoodSheetState extends State<_FoodSheet> {
                     ],
                   ),
                   if (widget.target != null) ...[
-                    const SizedBox(height: 6),
+                    const SizedBox(height: 10),
+                    // Where this lands against the day, before it is committed.
+                    Meter(after / widget.target! * 100, over: after > widget.target!),
+                    const SizedBox(height: 8),
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
@@ -556,8 +549,13 @@ class _FoodSheetState extends State<_FoodSheet> {
                 Expanded(
                   child: PrimaryButton(
                     'Add $kcal kcal',
+                    icon: Icons.add_rounded,
                     onTap: () {
-                      widget.s.addEntry(pick!, qty);
+                      final f = pick!;
+                      final u = widget.s.undoable(() => widget.s.addEntry(f, qty));
+                      Haptics.light();
+                      showUndo(context, 'Added ${f.n} · $kcal kcal', u.revert,
+                          icon: Icons.restaurant_rounded);
                       Navigator.pop(context);
                     },
                   ),
@@ -606,14 +604,31 @@ class _FoodSheetState extends State<_FoodSheet> {
             _RepeatMealCard(
               repeat: repeat,
               onTap: () {
-                widget.s.repeatMeal(repeat);
+                final u = widget.s.undoable(() => widget.s.repeatMeal(repeat));
+                Haptics.light();
+                showUndo(context, 'Logged ${repeat.items.length} items again', u.revert,
+                    icon: Icons.replay_rounded);
                 Navigator.pop(context);
               },
             ),
             const SizedBox(height: 12),
           ],
           TextField(
-            decoration: _dec(c, 'Search dal, roti, coffee…'),
+            decoration: _dec(c, 'Search dal, roti, coffee…').copyWith(
+              prefixIcon: Icon(Icons.search_rounded, color: c.ink3, size: 21),
+              suffixIcon: q.isEmpty
+                  ? null
+                  : IconButton(
+                      tooltip: 'Clear',
+                      icon: Icon(Icons.close_rounded, color: c.ink3, size: 19),
+                      onPressed: () {
+                        _search.clear();
+                        setState(() => q = '');
+                      },
+                    ),
+            ),
+            controller: _search,
+            textInputAction: TextInputAction.search,
             onChanged: (v) => setState(() => q = v),
           ),
           const SizedBox(height: 12),
@@ -689,6 +704,151 @@ class _FoodRow {
   const _FoodRow.item(this.food) : header = null;
 }
 
+// ------------------------------------------------------------- one entry
+
+/// Change how much of a logged food was eaten, or take it out.
+///
+/// Swiping a row away on Today removes it too, but a swipe is undiscoverable on its
+/// own — this sheet is what a plain tap on an entry opens, so both routes exist and
+/// neither has to be known about in advance.
+Future<void> showEntrySheet(BuildContext context, Store s, Entry e) =>
+    showAppSheet(context, (ctx) => _EntrySheet(s, e));
+
+class _EntrySheet extends StatefulWidget {
+  final Store s;
+  final Entry e;
+  const _EntrySheet(this.s, this.e);
+  @override
+  State<_EntrySheet> createState() => _EntrySheetState();
+}
+
+class _EntrySheetState extends State<_EntrySheet> {
+  late double qty = widget.e.qty;
+
+  double get _perUnit => widget.e.qty > 0 ? widget.e.kcal / widget.e.qty : 0;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AppTheme.of(context);
+    final e = widget.e;
+    final kcal = (_perUnit * qty).round();
+    final changed = qty != e.qty;
+    return Padding(
+      padding: _pad,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(children: [
+            Expanded(child: Text(e.name, style: _title(c))),
+            Num(e.meal.label.toUpperCase(), size: 11, color: c.ink3),
+          ]),
+          const SizedBox(height: 18),
+          _QtyStepper(qty: qty, unit: e.unit, onChanged: (v) => setState(() => qty = v)),
+          const SizedBox(height: 16),
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(color: c.sunken, borderRadius: BorderRadius.circular(14)),
+            child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+              Text(changed ? 'Becomes' : 'This entry', style: sans(c)),
+              AnimatedNumber(kcal.toDouble(),
+                  format: (v) => '${v.round()} kcal', style: display(c, size: 19)),
+            ]),
+          ),
+          const SizedBox(height: 16),
+          Row(children: [
+            Expanded(
+              child: SecondaryButton(
+                'Remove',
+                icon: Icons.delete_outline_rounded,
+                onTap: () {
+                  final u = widget.s.undoable(() => widget.s.removeEntry(e.id));
+                  showUndo(context, 'Removed ${e.name}', u.revert,
+                      icon: Icons.delete_outline_rounded);
+                  Navigator.pop(context);
+                },
+              ),
+            ),
+            const SizedBox(width: 9),
+            Expanded(
+              child: PrimaryButton(
+                changed ? 'Save' : 'Done',
+                onTap: () {
+                  if (changed) {
+                    final u = widget.s.undoable(() => widget.s.updateEntryQty(e.id, qty));
+                    showUndo(context, '${e.name} · now $kcal kcal', u.revert);
+                  }
+                  Navigator.pop(context);
+                },
+              ),
+            ),
+          ]),
+        ],
+      ),
+    );
+  }
+}
+
+/// −  quantity  +, with the number counting and the unit under it. Halves up to 2, then
+/// whole steps — the same rule the food picker has always used, so a portion edited
+/// later moves the way it moved when it was logged.
+class _QtyStepper extends StatelessWidget {
+  final double qty;
+  final String unit;
+  final ValueChanged<double> onChanged;
+  const _QtyStepper({required this.qty, required this.unit, required this.onChanged});
+
+  static double less(double q) => math.max(0.5, q <= 2 ? q - 0.5 : q - 1);
+  static double more(double q) => math.min(20, q < 2 ? q + 0.5 : q + 1);
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AppTheme.of(context);
+    Widget round(IconData icon, String label, VoidCallback onTap) => Semantics(
+          button: true,
+          label: label,
+          child: Pressable(
+            onTap: () {
+              Haptics.tick();
+              onTap();
+            },
+            scale: 0.88,
+            child: Container(
+              width: 52,
+              height: 52,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: c.sunken,
+                border: Border.all(color: c.line),
+              ),
+              child: Icon(icon, color: c.ink, size: 22),
+            ),
+          ),
+        );
+    return Row(children: [
+      round(Icons.remove_rounded, 'Less', () => onChanged(less(qty))),
+      Expanded(
+        child: Column(children: [
+          AnimatedSwitcher(
+            duration: motion(context, Dur.quick),
+            transitionBuilder: (child, a) => FadeTransition(
+              opacity: a,
+              child: ScaleTransition(scale: Tween(begin: 0.85, end: 1.0).animate(a), child: child),
+            ),
+            child: Text(
+              qty % 1 == 0 ? qty.toInt().toString() : qty.toStringAsFixed(1),
+              key: ValueKey(qty),
+              style: display(c, size: 34),
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text('× $unit', style: sans(c, size: 12, color: c.ink3)),
+        ]),
+      ),
+      round(Icons.add_rounded, 'More', () => onChanged(more(qty))),
+    ]);
+  }
+}
+
 // ------------------------------------------------------------ routine editor
 
 Future<void> showRoutineSheet(BuildContext context, Store s, Routine r, bool isNew) {
@@ -706,7 +866,12 @@ Future<void> showRoutineSheet(BuildContext context, Store s, Routine r, bool isN
       Expanded(
         child: PrimaryButton(isNew ? 'Start routine' : 'Save changes', onTap: () {
           key.currentState?.save();
+          Haptics.success();
           Navigator.pop(ctx);
+          // The first routine is the moment notifications start to matter, so it is
+          // when they are asked for — after the sheet has closed, so the OS prompt
+          // lands on the Routines screen the routine now sits on.
+          s.askForRemindersOnce();
         }),
       ),
     ]),

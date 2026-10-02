@@ -17,7 +17,20 @@ import 'package:flutter/material.dart';
 class Palette {
   final Color ground, surface, sunken, ink, ink2, ink3, line, accent, accentSoft;
   final Color warn, warnSoft, onAccent;
+
+  /// The accent's bright partner: the far end of the hero gradients and the glow at
+  /// the head of the energy ring. Never used on its own for text.
+  final Color accentHi;
+
+  /// Cards lift on a soft shadow in light mode instead of sitting in a hairline box —
+  /// a page of bordered rectangles was most of why the app read as a form. Dark mode
+  /// has no meaningful shadow, so there the card keeps its line and this is clear.
+  final Color shadow;
+  final bool dark;
   const Palette({
+    required this.accentHi,
+    required this.shadow,
+    required this.dark,
     required this.ground,
     required this.surface,
     required this.sunken,
@@ -46,6 +59,9 @@ const lightPalette = Palette(
   warn: Color(0xFF9A5B0C),
   warnSoft: Color(0xFFF7EFE1),
   onAccent: Color(0xFFFFFFFF),
+  accentHi: Color(0xFF1FA587),
+  shadow: Color(0xFF0B2A23),
+  dark: false,
 );
 
 const darkPalette = Palette(
@@ -61,11 +77,23 @@ const darkPalette = Palette(
   warn: Color(0xFFD69A4E),
   warnSoft: Color(0xFF2C2317),
   onAccent: Color(0xFF08110F),
+  accentHi: Color(0xFF8BE6CF),
+  shadow: Color(0x00000000),
+  dark: true,
 );
 
-/// Platform mono face. Android ships `monospace`; falling back explicitly beats a
-/// silent substitution that changes column alignment.
-const monoFamily = 'monospace';
+/// Bundled faces, both under licences that allow shipping them (OFL 1.1 and Apache
+/// 2.0; the texts are in assets/fonts and registered with the licence page).
+///
+/// Inter for every word and every large figure; Roboto Mono for the instrument voice —
+/// small labels and readouts. Bundled rather than left to the platform because the
+/// platform's choice was the problem: Android's `monospace` is Droid Sans Mono, wide
+/// and loose, and the default sans made the app indistinguishable from every other
+/// Material screen. Subset to Latin, punctuation and the symbols the copy uses (−, ×,
+/// ±, ›, ₹), about 385 KB together; anything outside that — a food named in
+/// Devanagari — falls back to the system font for those glyphs, so nothing goes blank.
+const sansFamily = 'Inter';
+const monoFamily = 'RobotoMono';
 
 class AppTheme extends InheritedWidget {
   final Palette c;
@@ -92,24 +120,68 @@ ThemeData buildTheme(Palette c, Brightness b) =>
 
 ThemeData _buildTheme(Palette c, Brightness b) => ThemeData(
       brightness: b,
+      fontFamily: sansFamily,
       scaffoldBackgroundColor: c.ground,
       colorScheme: ColorScheme.fromSeed(
         seedColor: c.accent,
         brightness: b,
-      ).copyWith(surface: c.surface, primary: c.accent),
+      ).copyWith(surface: c.surface, primary: c.accent, onPrimary: c.onAccent),
       useMaterial3: true,
       splashFactory: InkSparkle.splashFactory,
       textTheme: Typography.material2021().black.apply(
+            fontFamily: sansFamily,
             bodyColor: c.ink,
             displayColor: c.ink,
           ),
+      // Floating and inverted, so an Undo reads as a passing note rather than a bar
+      // bolted to the bottom edge — and it clears the tab bar instead of covering it.
+      snackBarTheme: SnackBarThemeData(
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: c.dark ? const Color(0xFFE9EFEC) : const Color(0xFF16201D),
+        contentTextStyle: TextStyle(
+          fontFamily: sansFamily,
+          fontSize: 13.5,
+          fontWeight: FontWeight.w600,
+          color: c.dark ? const Color(0xFF0E1513) : const Color(0xFFF2F6F4),
+        ),
+        actionTextColor: c.dark ? c.accent : c.accentHi,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        insetPadding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+        elevation: 0,
+      ),
+      dialogTheme: DialogThemeData(
+        backgroundColor: c.surface,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+      ),
+      timePickerTheme: TimePickerThemeData(
+        backgroundColor: c.surface,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+      ),
     );
+
+/// The lift under a card. Two layers — a tight contact shadow and a wide soft one —
+/// because a single blur either looks like a smudge or like nothing.
+List<BoxShadow> cardShadow(Palette c, {double lift = 1}) => c.dark
+    ? const []
+    : [
+        BoxShadow(
+          color: c.shadow.withValues(alpha: 0.05 * lift),
+          blurRadius: 2,
+          offset: const Offset(0, 1),
+        ),
+        BoxShadow(
+          color: c.shadow.withValues(alpha: 0.07 * lift),
+          blurRadius: 22,
+          spreadRadius: -4,
+          offset: Offset(0, 8 * lift),
+        ),
+      ];
 
 /// Small data and labels stay mono — that is the instrument voice.
 ///
-/// Tabular figures everywhere digits line up, and negative tracking because Android's
-/// `monospace` (Droid Sans Mono) is noticeably wider and looser than the SF Mono the
-/// prototype was designed against.
+/// Tabular figures everywhere digits line up. Roboto Mono is narrower than the Droid
+/// Sans Mono this used to fall back to, so it needs only a touch of negative tracking
+/// to sit as tight as the SF Mono the prototype was designed against.
 TextStyle mono(Palette c,
         {double size = 13, Color? color, FontWeight weight = FontWeight.w500}) =>
     TextStyle(
@@ -117,7 +189,7 @@ TextStyle mono(Palette c,
       fontSize: size,
       color: color ?? c.ink,
       fontWeight: weight,
-      letterSpacing: -0.3,
+      letterSpacing: -0.15,
       fontFeatures: const [FontFeature.tabularFigures()],
     );
 
@@ -125,7 +197,9 @@ TextStyle mono(Palette c,
 ///
 /// The prototype's big numbers were SF Mono, which is handsome at 44px. Android's
 /// monospace is not — it goes wide and clunky and drags the whole screen down with it.
-/// Sans with tabular figures keeps the columns aligned while actually looking designed.
+/// Inter with tabular figures keeps the columns aligned while actually looking designed,
+/// and tabular matters twice over now that readouts count: proportional digits change
+/// width as they roll, and a counting number shivers.
 TextStyle display(Palette c,
         {double size = 44, Color? color, FontWeight weight = FontWeight.w600}) =>
     TextStyle(
@@ -142,15 +216,15 @@ TextStyle sans(Palette c, {double size = 13, Color? color, FontWeight? weight}) 
 
 TextStyle labelStyle(Palette c) => TextStyle(
       fontFamily: monoFamily,
-      fontSize: 9.5,
-      letterSpacing: 1.1,
+      fontSize: 10,
+      letterSpacing: 1.2,
       color: c.ink3,
-      fontWeight: FontWeight.w600,
+      fontWeight: FontWeight.w700,
     );
 
 /// Card titles — one step up from body, clearly below a screen heading.
 TextStyle cardTitle(Palette c) =>
-    TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: c.ink, letterSpacing: -0.1);
+    TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: c.ink, letterSpacing: -0.2);
 
 TextStyle screenTitle(Palette c) =>
-    TextStyle(fontSize: 26, fontWeight: FontWeight.w700, color: c.ink, letterSpacing: -0.6);
+    TextStyle(fontSize: 30, fontWeight: FontWeight.w600, color: c.ink, letterSpacing: -0.9);

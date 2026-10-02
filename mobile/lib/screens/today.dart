@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
+import '../core/report.dart';
 import '../core/targets.dart';
 import '../core/tdee.dart';
 import '../core/weight_trend.dart';
@@ -9,10 +10,14 @@ import '../domain/foods.dart';
 import '../domain/insights.dart';
 import '../sheets/history.dart';
 import '../sheets/sheets.dart';
+import '../splash.dart';
 import '../store.dart';
 import '../theme.dart';
 import '../widgets/charts.dart';
+import '../widgets/energy_ring.dart';
+import '../widgets/motion.dart';
 import '../widgets/primitives.dart';
+import 'setup.dart';
 part 'today_paint.dart';
 
 const measureFrom = 12;
@@ -38,9 +43,17 @@ const _months = [
 String _dateLine(DateTime d) =>
     '${dowShort[d.weekday % 7]} ${d.day} ${_months[d.month - 1]}';
 
+String _litres(num ml) => (ml / 1000).toStringAsFixed(2);
+
 class _TodayScreenState extends State<TodayScreen> {
   Range _range = Range.month;
-  int? _armed;
+
+  /// Whether the "how is this worked out" explanation under the ring is open.
+  ///
+  /// It used to be always open — a grey paragraph inside the hero card, every visit,
+  /// restating something the chip already says in one word. The first read is worth
+  /// having; the fiftieth is clutter. Closed by default, one tap away.
+  bool _why = false;
 
   Store get s => widget.store;
 
@@ -48,106 +61,163 @@ class _TodayScreenState extends State<TodayScreen> {
   Widget build(BuildContext context) {
     final c = AppTheme.of(context);
     final report = s.report();
+    final cards = !s.hasWeight ? _firstRun(c) : _normal(c, report);
 
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(18, 12, 18, 40),
-      children: [
-        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('Today', style: screenTitle(c)),
-              const SizedBox(height: 2),
-              // The date is the control that opens history (§5.4). It already answers
-              // "which day am I looking at", so making it pressable adds the feature
-              // without adding a third tab or a second icon.
-              Semantics(
-                button: true,
-                label: 'Open history',
-                child: InkWell(
-                  onTap: () => showHistorySheet(context, s),
-                  borderRadius: BorderRadius.circular(6),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                    child: Row(mainAxisSize: MainAxisSize.min, children: [
-                      Text(_dateLine(DateTime.now()).toUpperCase(), style: labelStyle(c)),
-                      const SizedBox(width: 4),
-                      Icon(Icons.expand_more, size: 14, color: c.ink3),
-                    ]),
-                  ),
-                ),
-              ),
-            ]),
-          ),
-          IconButton(
-            icon: Icon(Icons.tune, size: 18, color: c.ink3),
-            onPressed: () => showSettingsSheet(context, s),
-            tooltip: 'Settings',
-          ),
-        ]),
-        const SizedBox(height: 6),
-        if (!s.hasWeight) ..._firstRun(c) else ..._normal(c, report),
-      ],
+    return StaggerScope(
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(18, 10, 18, 36),
+        children: [
+          Entrance(index: 0, child: _header(c)),
+          const SizedBox(height: 10),
+          for (var i = 0; i < cards.length; i++) ...[
+            if (i > 0) const SizedBox(height: 14),
+            Entrance(index: i + 1, child: cards[i]),
+          ],
+        ],
+      ),
     );
   }
+
+  Widget _header(Palette c) => Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('Today', style: screenTitle(c)),
+            const SizedBox(height: 1),
+            // The date is the control that opens history (§5.4). It already answers
+            // "which day am I looking at", so making it pressable adds the feature
+            // without adding a third tab. The chart icon beside Settings is the
+            // discoverable door to the same place.
+            Semantics(
+              button: true,
+              label: 'Open history',
+              child: InkWell(
+                onTap: () => showHistorySheet(context, s),
+                borderRadius: BorderRadius.circular(8),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 3),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    Text(_dateLine(DateTime.now()).toUpperCase(), style: labelStyle(c)),
+                    const SizedBox(width: 3),
+                    Icon(Icons.expand_more_rounded, size: 15, color: c.ink3),
+                  ]),
+                ),
+              ),
+            ),
+          ]),
+        ),
+        _roundIcon(c, Icons.insights_rounded, 'History', () => showHistorySheet(context, s)),
+        const SizedBox(width: 8),
+        _roundIcon(c, Icons.tune_rounded, 'Settings',
+            () => showSettingsSheet(context, s).then((_) => setState(() {}))),
+      ]);
+
+  Widget _roundIcon(Palette c, IconData icon, String tip, VoidCallback onTap) => Semantics(
+        button: true,
+        label: tip,
+        child: Pressable(
+          onTap: onTap,
+          scale: 0.9,
+          child: Container(
+            width: 42,
+            height: 42,
+            margin: const EdgeInsets.only(top: 4),
+            decoration: BoxDecoration(
+              color: c.surface,
+              shape: BoxShape.circle,
+              border: c.dark ? Border.all(color: c.line) : null,
+              boxShadow: cardShadow(c, lift: 0.6),
+            ),
+            child: Icon(icon, size: 20, color: c.ink2),
+          ),
+        ),
+      );
 
   // ------------------------------------------------------------- first run
   //
   // A dashboard of zeros is the obvious design and the wrong one: it shows nothing,
-  // promises nothing, and leaves the user to invent their own reason to return.
+  // promises nothing, and leaves the user to invent their own reason to return. So the
+  // first screen is a promise with one action under it.
   List<Widget> _firstRun(Palette c) => [
         Panel(
+          padding: const EdgeInsets.fromLTRB(20, 22, 20, 20),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Label('Welcome'),
-            const SizedBox(height: 6),
-            Text('Weigh yourself. That is the whole of today.',
-                style: TextStyle(
-                    fontSize: 19, fontWeight: FontWeight.w600, color: c.ink, height: 1.25)),
+            Row(children: [
+              const _Ember(size: 46),
+              const SizedBox(width: 10),
+              Expanded(child: Label('Welcome', color: c.accent)),
+            ]),
             const SizedBox(height: 14),
-            for (final step in const [
+            Text('Weigh yourself.\nThat is the whole of today.',
+                style: TextStyle(
+                    fontSize: 23,
+                    fontWeight: FontWeight.w600,
+                    color: c.ink,
+                    height: 1.22,
+                    letterSpacing: -0.5)),
+            const SizedBox(height: 18),
+            for (final (i, step) in const [
               ('Today', 'One weigh-in. Five seconds, and the app has what it needs to start.'),
               ('This week', 'Log roughly what you eat. Rough is fine — it only has to be consistent.'),
               ('Week three', 'TrueBurn stops estimating and tells you what you actually burn.'),
-            ]) ...[
-              Label(step.$1, color: c.accent),
-              const SizedBox(height: 2),
-              Text(step.$2, style: sans(c)),
-              const SizedBox(height: 10),
-            ],
+            ].indexed)
+              _TimelineStep(index: i, title: step.$1, body: step.$2, last: i == 2),
+            const SizedBox(height: 6),
             PrimaryButton('Log your first weight',
+                icon: Icons.monitor_weight_outlined,
                 onTap: () => showWeighSheet(context, s).then((_) async {
                       // The weigh-in is what makes a target appear, so it is also the
                       // first moment the placeholder height and age start doing damage.
-                      // Asking here costs one extra sheet on day one and saves a target
+                      // Asking here costs one short flow on day one and saves a target
                       // that was wrong from the beginning.
                       if (mounted && s.hasWeight && !s.profileSet) {
-                        await showSettingsSheet(context, s, focusAbout: true);
+                        await showSetupFlow(context, s);
                       }
                       if (mounted) setState(() {});
                     })),
-            const SizedBox(height: 10),
-            Text(
-              'No account, and nothing is sent to us. You can add food and water any '
-              'time — they do not need setting up first.',
-              style: sans(c, size: 12, color: c.ink3),
-            ),
+            const SizedBox(height: 12),
+            Row(children: [
+              Icon(Icons.lock_outline_rounded, size: 14, color: c.ink3),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'No account, and nothing is sent to us. Food and water need no setup.',
+                  style: sans(c, size: 12, color: c.ink3),
+                ),
+              ),
+            ]),
           ]),
         ),
-        const SizedBox(height: 18),
         _foodCard(c, 0, null),
-        const SizedBox(height: 18),
         _waterCard(c, 2500),
       ];
 
   // ------------------------------------------------------------- normal
-  List<Widget> _normal(Palette c, dynamic report) {
+  List<Widget> _normal(Palette c, DailyReport report) {
     final drift = s.drift();
-    final tdee = report.energy.tdee as TdeeResult;
-    final target = report.energy.target.kcal as double?;
-    final consumed = s.consumedKcal(report.date as String);
+    final tdee = report.energy.tdee;
+    final target = report.energy.target.kcal;
+    final consumed = s.consumedKcal(report.date);
     final trend = weightTrend(s.weighIns);
-    final spanDays =
-        trend.length >= 2 ? trend.last.day - trend.first.day : 0;
+    final spanDays = trend.length >= 2 ? trend.last.day - trend.first.day : 0;
 
+    return [
+      _energyCard(c, tdee, target, consumed, spanDays),
+      // Everything in the ring is computed from a height and an age the user has never
+      // seen. 175 cm and born 1994 are placeholders that exist so the app can show a
+      // number on day one — but Mifflin–St Jeor is *made* of height, age and sex, so
+      // for anyone else the expenditure, and the target under it, describes a
+      // stranger. Estimating is fine and is labelled; estimating from invented inputs
+      // without saying so is not.
+      if (!s.profileSet) _profileCard(c, tdee),
+      if (spanDays < measureFull) _learningCard(c, tdee, spanDays),
+      if (drift.kind != DriftKind.none) _driftCard(c, drift),
+      _weightCard(c, trend, report),
+      _foodCard(c, consumed, target),
+      _waterCard(c, report.water.targetMl ?? 2500),
+    ];
+  }
+
+  Widget _energyCard(Palette c, TdeeResult tdee, double? target, int consumed, int spanDays) {
     final chipLabel = switch (tdee.mode) {
       TdeeMode.measured => 'Measured',
       TdeeMode.blended => 'Part measured',
@@ -155,170 +225,186 @@ class _TodayScreenState extends State<TodayScreen> {
     };
 
     // `.abs()` on the headline used to hide the sign, so 720 kcal *over* read exactly
-    // like 720 kcal *left* — the same digits under the same label, on the number the
-    // whole screen exists to communicate. The meter already knew; the headline did not.
+    // like 720 kcal *left*. The ring now says it twice over: the label flips to
+    // "over by" and the arc laps in amber.
     final over = target != null && consumed > target;
 
-    // Under-eating is the other way to get today wrong, and until now the card had no
-    // way to say it: 400 kcal and 1700 kcal both rendered as an encouraging amount
-    // "left to eat". The line is the safety floor the target itself is clamped to, so
-    // the warning and the rule agree by construction rather than by coincidence.
+    // Under-eating is the other way to get today wrong: 400 kcal and 1700 kcal both
+    // read as an encouraging amount "left to eat". The line is the safety floor the
+    // target itself is clamped to, so the warning and the rule agree by construction.
     //
     // Only late in the day, and only once something is logged. Before evening everyone
     // is under the floor, and an empty log is a logging gap — which the food card
     // already asks about — not evidence that anyone skipped meals.
     final floor = intakeFloor(s.profile.formulaVariant);
-    final under = target != null &&
-        consumed > 0 &&
-        consumed < floor &&
-        DateTime.now().hour >= 20;
+    final under =
+        target != null && consumed > 0 && consumed < floor && DateTime.now().hour >= 20;
 
-    return [
-      Panel(
-        borderColor: (over || under) ? c.warn.withValues(alpha: 0.5) : null,
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Label(over ? 'Over by' : 'Left to eat'),
-                const SizedBox(height: 6),
-                Num(
-                  target == null ? '—' : (target - consumed).abs().round().toString(),
-                  size: 44,
-                  color: over ? c.warn : null,
-                ),
-              ]),
-            ),
-            StateChip(chipLabel, measured: tdee.mode != TdeeMode.formula),
+    return Panel(
+      padding: const EdgeInsets.fromLTRB(18, 16, 18, 10),
+      borderColor: (over || under) ? c.warn.withValues(alpha: 0.5) : null,
+      child: Column(children: [
+        // Centred over the ring it qualifies: the chip says what KIND of number the
+        // ring holds, so it belongs with the ring rather than in a corner.
+        StateChip(chipLabel, measured: tdee.mode != TdeeMode.formula),
+        const SizedBox(height: 6),
+        if (target != null)
+          EnergyRing(eaten: consumed, target: target)
+        else
+          const SizedBox(height: 120, child: Center(child: Num('—', size: 44))),
+        const SizedBox(height: 14),
+        IntrinsicHeight(
+          child: Row(children: [
+            _stat(c, 'Eaten', consumed.toDouble(), c.accent),
+            VerticalDivider(color: c.line, width: 1, thickness: 1),
+            _stat(c, 'Burn', tdee.kcal,
+                tdee.mode == TdeeMode.formula ? c.warn : c.accentHi),
+            VerticalDivider(color: c.line, width: 1, thickness: 1),
+            _stat(c, 'Target', target ?? 0, c.ink3),
           ]),
-          if (target != null) ...[
-            const SizedBox(height: 12),
-            Meter(consumed / target * 100, over: consumed > target),
-            const SizedBox(height: 10),
-            Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-              Text.rich(TextSpan(children: [
-                TextSpan(text: '$consumed', style: mono(c)),
-                TextSpan(text: ' eaten', style: sans(c)),
-              ])),
-              Text.rich(TextSpan(children: [
-                TextSpan(text: 'target ', style: sans(c)),
-                TextSpan(text: target.round().toString(), style: mono(c)),
-              ])),
-            ]),
-            const SizedBox(height: 14),
-            // Full width, under the figures it changes. This card holds the number people
-            // open the app to read, so making them scroll past it to act on it bought
-            // nothing — but the action belongs beside the numbers, not beside the chip.
-            // Filled, not outlined. A hairline-bordered white button on a white card is
-            // invisible next to the 44pt number above it — and this is the one thing the
-            // screen is asking you to do, so it should look like the answer rather than
-            // like a footnote.
-            PrimaryButton(
-              'Add food',
-              onTap: () => showFoodSheet(context, s, consumed, target)
-                  .then((_) => setState(() {})),
-            ),
-          ],
-          if (under) ...[
-            const SizedBox(height: 12),
-            Notice(
+        ),
+        if (target != null) ...[
+          const SizedBox(height: 16),
+          // Full width, under the figures it changes, filled: the one thing the screen
+          // is asking you to do should look like the answer rather than a footnote.
+          PrimaryButton(
+            'Add food',
+            icon: Icons.add_rounded,
+            onTap: () =>
+                showFoodSheet(context, s, consumed, target).then((_) => setState(() {})),
+          ),
+        ],
+        SmoothReveal(
+          visible: under,
+          child: Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: Notice(
               'Only $consumed kcal logged today — under the ${floor.round()} kcal floor '
               'TrueBurn will not set a target below. If you ate more than this, the log '
               'is missing it, and the measurement drifts with it.',
               tone: 'warn',
             ),
-          ],
-          const SizedBox(height: 12),
-          Notice(switch (tdee.mode) {
-            TdeeMode.measured =>
-              'Your expenditure is ${tdee.kcal.round()} kcal, measured from your last '
-                  '$measureFull days rather than estimated from your height and weight.',
-            TdeeMode.blended =>
-              'Your expenditure is ${tdee.kcal.round()} kcal — part measured from your '
-                  '$spanDays days of data, part still the starting estimate. It leans '
-                  'further on your own numbers each day.',
-            TdeeMode.formula =>
-              'Your expenditure is ${tdee.kcal.round()} kcal, estimated from your height '
-                  'and weight. TrueBurn needs about $measureFrom days between weigh-ins '
-                  'before it can start measuring.',
-          }),
-        ]),
-      ),
-      // Everything above this line is computed from a height and an age the user has
-      // never seen. 175 cm and born 1994 are placeholders that exist so the app can show
-      // a number on day one — but Mifflin–St Jeor is *made* of height, age and sex, so
-      // for anyone else the expenditure, and the target under it, describes a stranger.
-      // Estimating is fine and is labelled; estimating from invented inputs without
-      // saying so is not.
-      if (!s.profileSet) ...[
-        const SizedBox(height: 18),
-        Panel(
-          borderColor: c.warn.withValues(alpha: 0.5),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(children: [
-              Icon(Icons.person_outline, size: 18, color: c.warn),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text('This is not your body yet',
-                    style: TextStyle(
-                        fontSize: 15, fontWeight: FontWeight.w700, color: c.warn)),
+          ),
+        ),
+        const SizedBox(height: 4),
+        InkWell(
+          onTap: () => setState(() => _why = !_why),
+          borderRadius: BorderRadius.circular(10),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+              Icon(Icons.info_outline_rounded, size: 15, color: c.ink3),
+              const SizedBox(width: 6),
+              Text('How this is worked out', style: sans(c, size: 12.5, color: c.ink2)),
+              const SizedBox(width: 2),
+              AnimatedRotation(
+                turns: _why ? 0.5 : 0,
+                duration: motion(context, Dur.base),
+                curve: Ease.standard,
+                child: Icon(Icons.expand_more_rounded, size: 17, color: c.ink3),
               ),
             ]),
-            const SizedBox(height: 8),
-            Text(
-              'That ${tdee.kcal.round()} kcal is worked out from a placeholder '
-              '${s.profile.heightCm.round()} cm and year of birth '
-              '${s.profile.birthYear} — not from you. Height, age and sex are the whole '
-              'of the starting formula, so until they are yours the target above is a '
-              'guess about someone else.',
-              style: TextStyle(fontSize: 12.5, color: c.ink2, height: 1.45),
-            ),
-            const SizedBox(height: 12),
-            PrimaryButton(
-              'Set height and age',
-              onTap: () => showSettingsSheet(context, s, focusAbout: true)
-                  .then((_) => setState(() {})),
-            ),
-          ]),
+          ),
         ),
-      ],
-      if (spanDays < measureFull) ...[
-        const SizedBox(height: 18),
-        Panel(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-              const Label('Learning your body'),
-              Num('$spanDays of $measureFull days', size: 12, color: c.ink2),
-            ]),
-            const SizedBox(height: 12),
-            Meter(spanDays / measureFull * 100, markAt: measureFrom / measureFull * 100),
-            const SizedBox(height: 12),
-            // Keyed off the engine's own mode, not a threshold compare: at a 12-day span
-            // confidence is exactly zero, so `spanDays >= 12` would claim measuring had
-            // started while the chip above still correctly reads "Estimated".
-            Notice(
-              tdee.mode == TdeeMode.formula
-                  ? 'Until then your target comes from a population formula, which is '
-                      '±10–15% off for any given person.'
-                  : 'Measuring has started, but it is not confident yet — your target leans '
-                      'further on your own data each day until day $measureFull.',
-              tone: tdee.mode == TdeeMode.formula ? 'plain' : 'accent',
-            ),
-          ]),
+        SmoothReveal(
+          visible: _why,
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Notice(switch (tdee.mode) {
+              TdeeMode.measured =>
+                'Your expenditure is ${tdee.kcal.round()} kcal, measured from your last '
+                    '$measureFull days rather than estimated from your height and weight. '
+                    'Your target is that, minus the deficit your goal asks for.',
+              TdeeMode.blended =>
+                'Your expenditure is ${tdee.kcal.round()} kcal — part measured from your '
+                    '$spanDays days of data, part still the starting estimate. It leans '
+                    'further on your own numbers each day.',
+              TdeeMode.formula =>
+                'Your expenditure is ${tdee.kcal.round()} kcal, estimated from your height '
+                    'and weight. TrueBurn needs about $measureFrom days between weigh-ins '
+                    'before it can start measuring.',
+            }),
+          ),
         ),
-      ],
-      if (drift.kind != DriftKind.none) ...[
-        const SizedBox(height: 18),
-        _driftCard(c, drift),
-      ],
-      const SizedBox(height: 18),
-      _weightCard(c, trend, report),
-      const SizedBox(height: 18),
-      _foodCard(c, consumed, target),
-      const SizedBox(height: 18),
-      _waterCard(c, report.water.targetMl as int? ?? 2500),
-    ];
+      ]),
+    );
   }
+
+  Widget _stat(Palette c, String label, double v, Color dot) => Expanded(
+        child: Column(children: [
+          Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+            Container(
+                width: 6,
+                height: 6,
+                decoration: BoxDecoration(color: dot, shape: BoxShape.circle)),
+            const SizedBox(width: 5),
+            Text(label.toUpperCase(), style: labelStyle(c)),
+          ]),
+          const SizedBox(height: 5),
+          AnimatedNumber(
+            v,
+            from: 0,
+            duration: Dur.hero,
+            format: (x) => v <= 0 && label == 'Target' ? '—' : x.round().toString(),
+            style: display(c, size: 20),
+          ),
+        ]),
+      );
+
+  Widget _profileCard(Palette c, TdeeResult tdee) => Panel(
+        borderColor: c.warn.withValues(alpha: 0.45),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          CardHeader(
+            icon: Icons.person_outline_rounded,
+            tone: c.warn,
+            title: 'This is not your body yet',
+            subtitle:
+                Text('About 30 seconds to fix', style: sans(c, size: 12, color: c.warn)),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            'That ${tdee.kcal.round()} kcal is worked out from a placeholder '
+            '${s.profile.heightCm.round()} cm, born ${s.profile.birthYear} — not from you. '
+            'Height, age and sex are the whole starting formula, so until they are '
+            'yours the target describes someone else.',
+            style: sans(c, size: 13, color: c.ink2).copyWith(height: 1.45),
+          ),
+          const SizedBox(height: 14),
+          PrimaryButton(
+            'Make it mine',
+            icon: Icons.auto_awesome_rounded,
+            onTap: () => showSetupFlow(context, s).then((_) => setState(() {})),
+          ),
+        ]),
+      );
+
+  Widget _learningCard(Palette c, TdeeResult tdee, int spanDays) => Panel(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            const Label('Measuring your burn'),
+            const Spacer(),
+            Text.rich(TextSpan(children: [
+              TextSpan(text: 'day ', style: sans(c, size: 12, color: c.ink3)),
+              TextSpan(text: '$spanDays', style: mono(c, size: 12.5, color: c.ink)),
+              TextSpan(text: ' of $measureFull', style: sans(c, size: 12, color: c.ink3)),
+            ])),
+          ]),
+          const SizedBox(height: 14),
+          _Journey(span: spanDays, from: measureFrom, full: measureFull),
+          const SizedBox(height: 12),
+          // Keyed off the engine's own mode, not a threshold compare: at a 12-day span
+          // confidence is exactly zero, so `spanDays >= 12` would claim measuring had
+          // started while the chip above still correctly reads "Estimated".
+          Text(
+            tdee.mode == TdeeMode.formula
+                ? 'Until day $measureFrom your target comes from a population formula, '
+                    'which is ±10–15% off for any given person.'
+                : 'Measuring has started. Your target leans further on your own data '
+                    'each day until day $measureFull.',
+            style: sans(c, size: 12.5, color: c.ink2).copyWith(height: 1.45),
+          ),
+        ]),
+      );
 
   /// The one thing TrueBurn can say that a calorie counter cannot.
   ///
@@ -339,15 +425,14 @@ class _TodayScreenState extends State<TodayScreen> {
     return Panel(
       borderColor: c.warn.withValues(alpha: 0.45),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          Icon(Icons.compare_arrows_rounded, size: 16, color: c.warn),
-          const SizedBox(width: 7),
-          Text(
-            under ? 'BURN IS LOWER THAN EXPECTED' : 'BURN IS HIGHER THAN EXPECTED',
-            style: labelStyle(c).copyWith(color: c.warn),
-          ),
-        ]),
-        const SizedBox(height: 10),
+        CardHeader(
+          icon: Icons.compare_arrows_rounded,
+          tone: c.warn,
+          title: under ? 'Burn is lower than expected' : 'Burn is higher than expected',
+          subtitle: Text('$pct% ${under ? 'below' : 'above'} the formula',
+              style: sans(c, size: 12, color: c.warn)),
+        ),
+        const SizedBox(height: 12),
         Text(
           under
               ? 'Your measured burn is about $kcal kcal a day below what your height, '
@@ -373,25 +458,36 @@ class _TodayScreenState extends State<TodayScreen> {
     );
   }
 
-  Widget _weightCard(Palette c, List<TrendPoint> trend, dynamic report) {
-    final kg = report.weight.trend as double?;
+  Future<void> _logWeight() => showWeighSheet(context, s).then((_) {
+        if (mounted) setState(() {});
+      });
 
-    // One weigh-in cannot produce a trend, and an empty 92px chart slot reads as a
-    // component that failed rather than as "not yet". Say what is missing and why.
+  Widget _weightCard(Palette c, List<TrendPoint> trend, DailyReport report) {
+    final kg = report.weight.trend;
+    final logButton = Pill('Log', tone: c.accent, onTap: _logWeight);
+
+    // One weigh-in cannot produce a trend, and an empty chart slot reads as a component
+    // that failed rather than as "not yet". Say what is missing and why.
     if (trend.length < 2) {
       return Panel(
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
-            Expanded(child: Text('Weight', style: cardTitle(c))),
-            Pill('Log',
-                tone: c.accent,
-                onTap: () => showWeighSheet(context, s).then((_) => setState(() {}))),
-          ]),
-          const SizedBox(height: 14),
-          Row(crossAxisAlignment: CrossAxisAlignment.baseline,
+          CardHeader(
+            icon: Icons.monitor_weight_outlined,
+            title: 'Weight',
+            subtitle: Text('Trend from the second weigh-in',
+                style: sans(c, size: 12, color: c.ink3)),
+            trailing: logButton,
+          ),
+          const SizedBox(height: 16),
+          Row(
+              crossAxisAlignment: CrossAxisAlignment.baseline,
               textBaseline: TextBaseline.alphabetic,
               children: [
-                Num(kg?.toStringAsFixed(1) ?? '—', size: 34),
+                AnimatedNumber(kg ?? 0,
+                    from: 0,
+                    duration: Dur.hero,
+                    format: (v) => kg == null ? '—' : v.toStringAsFixed(1),
+                    style: display(c, size: 36)),
                 const SizedBox(width: 6),
                 Text('kg', style: sans(c, size: 14, color: c.ink3)),
               ]),
@@ -400,8 +496,8 @@ class _TodayScreenState extends State<TodayScreen> {
             Expanded(child: Container(height: 2, color: c.line)),
             Container(
               margin: const EdgeInsets.symmetric(horizontal: 8),
-              width: 7,
-              height: 7,
+              width: 8,
+              height: 8,
               decoration: BoxDecoration(color: c.accent, shape: BoxShape.circle),
             ),
             Expanded(
@@ -433,24 +529,57 @@ class _TodayScreenState extends State<TodayScreen> {
 
     return Panel(
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('Weight', style: cardTitle(c)),
-              const SizedBox(height: 2),
-              Text.rich(TextSpan(children: [
-                TextSpan(text: 'trend ', style: sans(c, size: 12, color: c.ink3)),
-                TextSpan(
-                    text: '${kg?.toStringAsFixed(1)} kg',
-                    style: mono(c, size: 12, color: c.ink2)),
-              ])),
-            ]),
+        CardHeader(
+          icon: Icons.monitor_weight_outlined,
+          title: 'Weight',
+          subtitle: Text('The trend, not the scale', style: sans(c, size: 12, color: c.ink3)),
+          trailing: logButton,
+        ),
+        const SizedBox(height: 16),
+        Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
+          Row(
+              crossAxisAlignment: CrossAxisAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
+              children: [
+                AnimatedNumber(kg ?? 0,
+                    from: (kg ?? 0) - 1.5,
+                    duration: Dur.hero,
+                    format: (v) => v.toStringAsFixed(1),
+                    style: display(c, size: 36)),
+                const SizedBox(width: 5),
+                Text('kg', style: sans(c, size: 14, color: c.ink3)),
+              ]),
+          const Spacer(),
+          AnimatedSwitcher(
+            duration: motion(context, Dur.base),
+            child: Container(
+              key: ValueKey('$_range${delta.toStringAsFixed(1)}'),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: Color.alphaBlend(tone.withValues(alpha: 0.11), c.surface),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                if (!flat) ...[
+                  Icon(delta < 0 ? Icons.south_east_rounded : Icons.north_east_rounded,
+                      size: 14, color: tone),
+                  const SizedBox(width: 3),
+                ],
+                Text(
+                  '${flat ? '' : (delta < 0 ? '−' : '+')}${delta.abs().toStringAsFixed(1)} kg'
+                  '${flat ? '' : ' · ${(delta.abs() / weeks).toStringAsFixed(2)}/wk'}',
+                  style: mono(c, size: 12, color: tone, weight: FontWeight.w700),
+                ),
+              ]),
+            ),
           ),
-          Pill('Log',
-              tone: c.accent,
-              onTap: () => showWeighSheet(context, s).then((_) => setState(() {}))),
         ]),
+        const SizedBox(height: 2),
+        Text('over ${spanDays == 1 ? '1 day' : '$spanDays days'}',
+            style: sans(c, size: 12, color: c.ink3)),
         const SizedBox(height: 14),
+        TrendChart(points: trend, days: rangeDays[_range]!),
+        const SizedBox(height: 12),
         SegControl<Range>(
           compact: true,
           value: _range,
@@ -461,25 +590,6 @@ class _TodayScreenState extends State<TodayScreen> {
             (Range.year, 'Year'),
           ],
         ),
-        const SizedBox(height: 14),
-        TrendChart(points: trend, days: rangeDays[_range]!),
-        const SizedBox(height: 10),
-        Row(crossAxisAlignment: CrossAxisAlignment.baseline,
-            textBaseline: TextBaseline.alphabetic,
-            children: [
-              Num('${flat ? '' : (delta < 0 ? '−' : '+')}'
-                  '${delta.abs().toStringAsFixed(1)} kg',
-                  size: 24, color: tone),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  'over ${spanDays == 1 ? '1 day' : '$spanDays days'}'
-                  '${flat ? '' : ' · ${delta < 0 ? '−' : '+'}'
-                      '${(delta.abs() / weeks).toStringAsFixed(2)} kg a week'}',
-                  style: sans(c, size: 12, color: c.ink3),
-                ),
-              ),
-            ]),
       ]),
     );
   }
@@ -494,30 +604,63 @@ class _TodayScreenState extends State<TodayScreen> {
 
     return Panel(
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('Food', style: cardTitle(c)),
-              Text(
-                todays.isEmpty
-                    // "Nothing logged yet" reads as a state of the app. "today" makes it
-                    // a state of *your day*, which is the thing that needs acting on —
-                    // the log resets every morning and the card never said so.
-                    ? 'Nothing logged today'
-                    : '$consumed kcal · ${todays.length} item${todays.length == 1 ? '' : 's'}',
-                style: sans(c, size: 12, color: todays.isEmpty ? c.warn : c.ink3),
-              ),
-            ]),
+        CardHeader(
+          icon: Icons.restaurant_rounded,
+          title: 'Food',
+          subtitle: Text(
+            todays.isEmpty
+                // "Nothing logged yet" reads as a state of the app. "today" makes it
+                // a state of *your day*, which is the thing that needs acting on —
+                // the log resets every morning and the card never said so.
+                ? 'Nothing logged today'
+                : '$consumed kcal · ${todays.length} item${todays.length == 1 ? '' : 's'}',
+            style: sans(c, size: 12, color: todays.isEmpty ? c.warn : c.ink3),
           ),
-          Pill(todays.isEmpty ? 'Add today' : 'Add',
+          trailing: Pill(todays.isEmpty ? 'Add today' : 'Add',
               tone: c.accent,
-              onTap: () => showFoodSheet(context, s, consumed, target)
-                  .then((_) => setState(() {}))),
-        ]),
+              onTap: () =>
+                  showFoodSheet(context, s, consumed, target).then((_) => setState(() {}))),
+        ),
         if (target != null && todays.isNotEmpty) ...[
-          const SizedBox(height: 12),
+          const SizedBox(height: 14),
           IntakeBar(byMeal: byMeal, total: consumed, target: target.round()),
         ],
+        // Every entry, by meal, each one removable. There used to be no list here at
+        // all — the card showed a total, and a wrong entry could never be found again,
+        // let alone taken out.
+        AnimatedSize(
+          duration: motion(context, Dur.base),
+          curve: Ease.standard,
+          alignment: Alignment.topCenter,
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            for (final m in Meal.values)
+              if (byMeal[m]! > 0) ...[
+                const SizedBox(height: 14),
+                Row(children: [
+                  Label(m.label),
+                  const SizedBox(width: 6),
+                  Text('${byMeal[m]}', style: mono(c, size: 10.5, color: c.ink3)),
+                ]),
+                const SizedBox(height: 2),
+                for (final e in todays.where((e) => e.meal == m))
+                  _EntryRow(
+                    key: ValueKey(e.id),
+                    entry: e,
+                    onTap: () => showEntrySheet(context, s, e).then((_) => setState(() {})),
+                    onDelete: () {
+                      final u = s.undoable(() => s.removeEntry(e.id));
+                      showUndo(context, 'Removed ${e.name}', u.revert,
+                          icon: Icons.delete_outline_rounded);
+                    },
+                  ),
+              ],
+            if (todays.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text('Swipe an item away to remove it, or tap it to change how much.',
+                  style: sans(c, size: 11.5, color: c.ink3)),
+            ],
+          ]),
+        ),
       ]),
     );
   }
@@ -528,42 +671,69 @@ class _TodayScreenState extends State<TodayScreen> {
 
     // Same rule as the energy card: only late in the day, because a half-full glass at
     // nine in the morning is not a shortfall. Half the target with the evening gone is.
-    final behind =
-        s.hasWeight && DateTime.now().hour >= 20 && ml < targetMl * 0.5;
+    final behind = s.hasWeight && DateTime.now().hour >= 20 && ml < targetMl * 0.5;
 
     return Container(
       decoration: BoxDecoration(
         color: c.surface,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(20),
+        boxShadow: cardShadow(c),
       ),
       // The border is a *foreground* decoration, painted after the child. As a normal
       // decoration it is drawn first and then the antialiased clip trims the child
       // right over it, which nibbled the stroke away at the top two corners where the
-      // wave reaches the edge. Every other card gets away with a plain border because
-      // nothing in it paints to the boundary.
-      foregroundDecoration: BoxDecoration(
-        border: Border.all(color: c.line),
-        borderRadius: BorderRadius.circular(14),
-      ),
+      // wave reaches the edge.
+      foregroundDecoration: c.dark
+          ? BoxDecoration(
+              border: Border.all(color: c.line),
+              borderRadius: BorderRadius.circular(20),
+            )
+          : null,
       clipBehavior: Clip.antiAlias,
       child: Column(children: [
-        WaterWave(pct: math.min(100, ml / targetMl * 100)),
+        Stack(children: [
+          WaterWave(pct: math.min(100, ml / targetMl * 100), height: 92),
+          Positioned(
+            left: 16,
+            top: 14,
+            child: Row(children: [
+              Icon(Icons.water_drop_rounded, size: 18, color: c.accent),
+              const SizedBox(width: 6),
+              Text('Water', style: cardTitle(c)),
+            ]),
+          ),
+          if (s.hasWeight)
+            Positioned(
+              right: 16,
+              top: 16,
+              child: Text(
+                '${(ml / targetMl * 100).clamp(0, 999).round()}%',
+                style: mono(c, size: 12, color: c.ink2, weight: FontWeight.w700),
+              ),
+            ),
+        ]),
         Padding(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Wrap(spacing: 9, crossAxisAlignment: WrapCrossAlignment.end, children: [
-              Num('${(ml / 1000).toStringAsFixed(2)} L', size: 30),
-              Text(s.hasWeight
-                  ? 'of ${(targetMl / 1000).toStringAsFixed(2)} L'
-                  : 'no target until you weigh in',
+              Row(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.baseline,
+                  textBaseline: TextBaseline.alphabetic,
+                  children: [
+                    AnimatedNumber(ml.toDouble(),
+                        format: _litres, style: display(c, size: 30), duration: Dur.slow),
+                    Text(' L', style: display(c, size: 20, color: c.ink2)),
+                  ]),
+              Text(
+                  s.hasWeight
+                      ? 'of ${_litres(targetMl)} L'
+                      : 'no target until you weigh in',
                   style: sans(c, size: 12.5)),
-              // A warning border fought the wave, which bleeds to all four edges — the
-              // card is the one piece of the screen with its own artwork, and ringing it
-              // in amber read as damage rather than as a nudge. The shortfall belongs on
-              // the number line, beside the figures it is about.
+              // A warning border fought the wave, which bleeds to all four edges — so
+              // the shortfall lives on the number line, beside the figures it is about.
               if (behind)
-                Text('behind for this hour',
-                    style: sans(c, size: 12.5, color: c.warn)),
+                Text('behind for this hour', style: sans(c, size: 12.5, color: c.warn)),
               if (fromRoutines > 0)
                 // Appears the instant a reminder is ticked, often while the card is
                 // being looked at.
@@ -573,46 +743,148 @@ class _TodayScreenState extends State<TodayScreen> {
                   duration: const Duration(milliseconds: 300),
                   curve: Curves.easeOut,
                   builder: (ctx, t, child) => Opacity(opacity: t, child: child),
-                  child: Num('$fromRoutines ml from reminders',
-                      size: 12, color: c.accent),
+                  child: Num('$fromRoutines ml from reminders', size: 12, color: c.accent),
                 ),
             ]),
-            const SizedBox(height: 12),
-            // Two-tap add: the first arms, the second commits. A stray tap on a card
-            // scrolled past several times a day should not silently rewrite the log.
-            //
-            // The two rows are the same height, so they slide past each other rather
-            // than cutting: arming pushes the amounts out to the left and brings the
-            // confirmation in from the right, and cancelling reverses it. A hard swap
-            // here read as the card flickering.
-            SmoothSwap(
-              forward: _armed != null,
-              child: _armed != null
-                  ? Row(children: [
-                      Expanded(
-                        child: Pill(
-                          'Add ${_armed! >= 1000 ? '${_armed! ~/ 1000} L' : '$_armed ml'}?',
-                          tone: c.accent,
-                          onTap: () {
-                            s.addWater(_armed!);
-                            setState(() => _armed = null);
-                          },
-                        ),
-                      ),
-                      const SizedBox(width: 7),
-                      Pill('Cancel', onTap: () => setState(() => _armed = null)),
-                    ])
-                  : Row(children: [
-                      for (final v in const [100, 250, 500, 1000]) ...[
-                        Expanded(
-                          child: Pill('+${v >= 1000 ? '${v ~/ 1000} L' : v}',
-                              monoFont: true, onTap: () => setState(() => _armed = v)),
-                        ),
-                        if (v != 1000) const SizedBox(width: 6),
-                      ],
-                    ]),
-            ),
+            const SizedBox(height: 14),
+            // One tap adds; Undo takes it back. It used to be two taps — arm, then
+            // confirm — so that a stray tap on a card scrolled past several times a day
+            // could not silently rewrite the log. Undo guards the same accident and makes
+            // the common case, a deliberate glass, half the work.
+            Row(children: [
+              for (final v in const [100, 250, 500, 1000]) ...[
+                Expanded(
+                  child: Pill('+${v >= 1000 ? '${v ~/ 1000} L' : v}',
+                      monoFont: true,
+                      semanticLabel: 'Add ${v >= 1000 ? '1 litre' : '$v millilitres'}',
+                      onTap: () {
+                        Haptics.light();
+                        final u = s.undoable(() => s.addWater(v));
+                        showUndo(
+                          context,
+                          'Added ${v >= 1000 ? '1 L' : '$v ml'} of water',
+                          u.revert,
+                          icon: Icons.water_drop_rounded,
+                        );
+                      }),
+                ),
+                if (v != 1000) const SizedBox(width: 6),
+              ],
+            ]),
           ]),
+        ),
+      ]),
+    );
+  }
+}
+
+/// One food on Today: swipe it away to remove it, tap it to change how much.
+class _EntryRow extends StatelessWidget {
+  final Entry entry;
+  final VoidCallback onTap;
+  final VoidCallback onDelete;
+  const _EntryRow(
+      {super.key, required this.entry, required this.onTap, required this.onDelete});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AppTheme.of(context);
+    final e = entry;
+    final qty = e.qty % 1 == 0 ? e.qty.toInt().toString() : e.qty.toStringAsFixed(1);
+    return Dismissible(
+      key: ValueKey('dismiss-${e.id}'),
+      direction: DismissDirection.endToStart,
+      onDismissed: (_) => onDelete(),
+      background: Container(
+        alignment: Alignment.centerRight,
+        padding: const EdgeInsets.only(right: 16),
+        decoration: BoxDecoration(
+          color: c.warnSoft,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Text('Remove', style: sans(c, size: 12.5, color: c.warn, weight: FontWeight.w600)),
+          const SizedBox(width: 6),
+          Icon(Icons.delete_outline_rounded, size: 19, color: c.warn),
+        ]),
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(12),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 2),
+            child: Row(children: [
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(e.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 14, color: c.ink)),
+                  Text('$qty × ${e.unit}', style: sans(c, size: 11.5, color: c.ink3)),
+                ]),
+              ),
+              Text('${e.kcal}', style: mono(c, size: 13, color: c.ink2)),
+              const SizedBox(width: 4),
+              Icon(Icons.chevron_right_rounded,
+                  size: 18, color: c.ink3.withValues(alpha: 0.6)),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A numbered step on the first-run card, joined to the next by a line — three things
+/// that happen in order read as a path, not a list.
+class _TimelineStep extends StatelessWidget {
+  final int index;
+  final String title, body;
+  final bool last;
+  const _TimelineStep(
+      {required this.index, required this.title, required this.body, required this.last});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AppTheme.of(context);
+    final first = index == 0;
+    return IntrinsicHeight(
+      child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        SizedBox(
+          width: 28,
+          child: Column(children: [
+            Container(
+              width: 26,
+              height: 26,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: first ? c.accent : c.surface,
+                shape: BoxShape.circle,
+                border: Border.all(color: first ? c.accent : c.line, width: 1.5),
+              ),
+              child: Text('${index + 1}',
+                  style: mono(c,
+                      size: 12, color: first ? c.onAccent : c.ink2, weight: FontWeight.w700)),
+            ),
+            if (!last) Expanded(child: Container(width: 1.5, color: c.line)),
+          ]),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Padding(
+            padding: EdgeInsets.only(bottom: last ? 14 : 16, top: 3),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(title,
+                  style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: first ? c.accent : c.ink)),
+              const SizedBox(height: 2),
+              Text(body, style: sans(c, size: 13, color: c.ink2)),
+            ]),
+          ),
         ),
       ]),
     );

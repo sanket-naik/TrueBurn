@@ -100,6 +100,17 @@ class Store extends ChangeNotifier {
   bool tourSeen = false;
 
   ThemeChoice theme = ThemeChoice.auto;
+
+  /// Whether the OS notification prompt has been shown.
+  ///
+  /// It used to be asked on the first frame of the app — then, straight after, the user
+  /// was thrown into Android's "Alarms & reminders" settings page, all before the app
+  /// had done anything for them. Now it is asked when it is *needed*: the first time a
+  /// routine is created. Until then a refusal is not a refusal, just a question nobody
+  /// has asked, and the Routines screen must not shout "reminders are switched off" at
+  /// someone who was never given the choice.
+  bool notifAsked = false;
+
   String quietFrom = '22:00';
   String quietTo = '07:00';
 
@@ -221,7 +232,17 @@ class Store extends ChangeNotifier {
   /// turned out to be both expensive and structurally incapable of detecting anything.
   LogDrift drift([DateTime? now]) => detectDrift(report(now).energy.tdee);
 
-  DailyReport _compute(String today, int year) {
+  /// Today's report as it would read under [p] — for a setup screen to show the
+  /// target a choice produces before the choice is committed. Not cached: it is asked
+  /// once per change of a draft, and the engine costs well under a millisecond.
+  DailyReport previewWith(Profile p) {
+    final now = DateTime.now();
+    return _computeFor(p, isoOf(now), now.year);
+  }
+
+  DailyReport _compute(String today, int year) => _computeFor(profile, today, year);
+
+  DailyReport _computeFor(Profile profile, String today, int year) {
     return dailyReport(
       profile,
       LogBook(
@@ -322,6 +343,7 @@ class Store extends ChangeNotifier {
         'waterLog': waterLog,
         'tourSeen': tourSeen,
         'theme': theme.name,
+        'notifAsked': notifAsked,
         'quietFrom': quietFrom,
         'quietTo': quietTo,
       };
@@ -368,6 +390,9 @@ class Store extends ChangeNotifier {
         orElse: () => ThemeChoice.auto);
     quietFrom = j['quietFrom'] as String? ?? '22:00';
     quietTo = j['quietTo'] as String? ?? '07:00';
+    // Absent in states written by 1.0.x, which asked on the first frame of every new
+    // install — so anyone upgrading has been asked already.
+    notifAsked = j['notifAsked'] as bool? ?? true;
   }
 
   /// Roll `done` into `doneYesterday` and reset the day's water when the date changes.
@@ -386,6 +411,58 @@ class Store extends ChangeNotifier {
       }
     });
   }
+
+  // ------------------------------------------------------------- undo
+
+  /// Run [action] and return a way to take it back exactly.
+  ///
+  /// By snapshot, not by inverse: adding water can tick due water reminders as a side
+  /// effect, logging food can satisfy a meal routine, and a hand-written inverse of each
+  /// would have to know all of that and would drift the day someone changed a rule. A
+  /// snapshot of the state before is right by construction.
+  ///
+  /// It is only honoured while nothing else has changed since. Restoring a snapshot
+  /// after a later edit would silently undo that edit too, so a stale Undo does nothing
+  /// — and the UI replaces the Undo bar on every new action, so the one on screen is
+  /// always the live one.
+  Undo undoable(void Function() action) {
+    final before = jsonDecode(jsonEncode(_encode())) as Map<String, dynamic>;
+    action();
+    return Undo._(this, before, _version);
+  }
+
+  bool _restore(Map<String, dynamic> before, int version) {
+    if (_version != version) return false;
+    final routinesBefore = jsonEncode(routines.map((r) => r.toJson()).toList());
+    _set(() => _decode(before));
+    // Ticks feed the OS schedule (a reminder already done is not re-fired), so a
+    // restore that changed them has to rebuild it — but only then.
+    if (hydrated && jsonEncode(routines.map((r) => r.toJson()).toList()) != routinesBefore) {
+      unawaited(syncNotifications());
+    }
+    return true;
+  }
+
+  // ------------------------------------------------------------- entries
+
+  /// Take a logged food back out. There was no way to do this at all: a mis-tap in the
+  /// food list was permanent, and every wrong entry fed straight into the burn
+  /// measurement for as long as the data existed.
+  void removeEntry(String id) =>
+      _set(() => entries = entries.where((e) => e.id != id).toList());
+
+  /// Change how much of something was eaten. The kcal scales with the quantity at the
+  /// entry's own per-unit rate, so an edited entry can never disagree with how it was
+  /// first logged.
+  void updateEntryQty(String id, double qty) => _set(() {
+        entries = [
+          for (final e in entries)
+            if (e.id == id && e.qty > 0)
+              Entry(e.id, e.date, e.name, e.unit, qty, (e.kcal / e.qty * qty).round(), e.meal)
+            else
+              e,
+        ];
+      });
 
   // ------------------------------------------------------------- water
 
@@ -571,6 +648,26 @@ class Store extends ChangeNotifier {
     await syncNotifications();
   }
 
+  /// Ask the OS for notifications — once, the first time a routine exists to need
+  /// them. See [notifAsked] for why it is not asked at launch any more.
+  ///
+  /// Marked AFTER the answer, not before. While the OS prompt is up nothing has been
+  /// refused yet, and the Routines screen keys "reminders are switched off" on this
+  /// flag — set early, that warning flashed behind the very prompt asking the question.
+  Future<void> askForRemindersOnce() async {
+    if (notifAsked || _asking) return;
+    _asking = true;
+    try {
+      await Notifications.requestNotifications();
+    } finally {
+      _asking = false;
+      _set(() => notifAsked = true);
+    }
+  }
+
+  /// A prompt is on screen. Session-only: it guards a double tap, nothing more.
+  bool _asking = false;
+
   void setTheme(ThemeChoice t) => _set(() => theme = t);
   void markTourSeen() => _set(() => tourSeen = true);
   void setProfile(Profile p) => _set(() {
@@ -583,4 +680,19 @@ class Store extends ChangeNotifier {
         quietFrom = from;
         quietTo = to;
       });
+}
+
+/// A taken-back-able action. See [Store.undoable].
+class Undo {
+  final Store _s;
+  final Map<String, dynamic> _before;
+  final int _version;
+  Undo._(this._s, this._before, this._version);
+
+  /// Whether nothing has happened since, so reverting is still exact.
+  bool get live => _s._version == _version;
+
+  /// Put the state back. False — and nothing changed — if something else has been
+  /// done since.
+  bool revert() => _s._restore(_before, _version);
 }

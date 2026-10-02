@@ -71,10 +71,18 @@ testable.
 
 ```bash
 flutter analyze          # clean
-flutter test             # 68 tests
+flutter test             # 79 tests (filmstrip scenarios are skipped by default)
 dart run tool/sim.dart   # the port's proof, below
 dart run tool/bench.dart # engine cost per frame
 flutter build apk --debug
+```
+
+Motion is checked frame by frame, headlessly — see **Motion** below:
+
+```bash
+flutter test --dart-define=FILMSTRIP=true test/filmstrip_test.dart
+python3 tool/filmstrip.py build/filmstrip          # one sheet per scenario
+FILMSTRIP_ONLY=setup,tour flutter test --dart-define=FILMSTRIP=true test/filmstrip_test.dart
 ```
 
 ## How the port was proven
@@ -135,6 +143,10 @@ plausible-looking one.
   predicted-vs-actual, and a day list that opens one day in detail
 - Sheets: food picker (grouped, quantity projection, reusable custom foods), weigh-in
   with live trend preview, routine editor with coverage warning, settings
+- **1.1.0** — the UX and motion overhaul, below: the energy ring, a ruler for the
+  weigh-in, a guided five-step setup that ends on the target it produced, every food on
+  Today listed and removable (swipe, or tap to change the amount), one-tap water, Undo
+  for every log, an animated tour, and the notification ask moved to the first routine
 - Local persistence via `shared_preferences`; no account, nothing uploaded
 - Light / dark / auto, with auto genuinely following the OS
 - Day rollover on resume, so yesterday's ticks do not read as today's
@@ -279,15 +291,30 @@ headlessly.
 
 ## Permission timing
 
-The notification permission is requested when the main UI first appears, **not** at
-boot. Asking on the first frame — before the app has said what reminders are or why
-they exist — is the reliable way to get denied, and a denial is close to permanent on
-both platforms: the app cannot re-prompt, only send the user to Settings.
+**Asked when the first routine is created — not at launch.** 1.0 asked on the first
+frame of the app and then, straight after, opened Android's "Alarms & reminders" settings
+page for exact timing: two interruptions, one of them a full-screen system page, before
+the app had done anything for anyone. The tour's fourth page had explained reminders,
+but a skipped tour explained nothing, and either way the user had not asked for one yet.
 
-The tour's fourth page explains reminders; the ask lands immediately after it. Anyone
-who skips still gets asked, on the first frame of a screen they recognise rather than a
-splash. Nothing breaks on refusal — scheduling still succeeds, the notifications simply
-do not display.
+Now (`Store.askForRemindersOnce`):
+
+- The OS prompt appears the moment a routine is first created — from a starter card or
+  the editor — which is when the answer obviously matters and a yes is likeliest. Users
+  who never create a routine are never asked, because nothing would ever notify them.
+- Exact timing is **never** requested automatically. After notifications are allowed, the
+  Routines screen says reminders may arrive up to an hour late and offers "Allow exact
+  timing" behind a button; the system page opens only if that is pressed.
+- The Routines warnings show only once there is an active routine for the OS to be
+  withholding something from. The red "Reminders are switched off" box shows only once
+  the prompt has been *answered* — `notifAsked` is written after the answer, because set
+  before it, the warning flashed behind the very prompt that was about to fix it.
+- `notifAsked` reads as true for states written by 1.0.x, which asked every new install
+  on its first frame, so upgraders are not asked again.
+
+A denial is still close to permanent on both platforms — the app cannot re-prompt, only
+send the user to Settings — which is the whole reason the ask waits for context. Nothing
+breaks on refusal: scheduling still succeeds, the notifications simply do not display.
 
 ## Backup, and a privacy claim that was false
 
@@ -508,8 +535,9 @@ Things that only became visible on a real screen, and what they turned into:
     page scroll underneath it.
 
 - **State changes move, they do not cut.** Two shared primitives in `primitives.dart`:
-  `SmoothSwap` slides and fades one control past another (the water card's amounts
-  becoming "Add 250 ml?", a routine's Tick button becoming "All done today"), deriving
+  `SmoothSwap` slides and fades one control past another (a routine's Tick button
+  becoming "All done today"; the water card's two-tap "Add 250 ml?" used it too, until
+  1.1.0 replaced the confirm step with one tap and Undo), deriving
   direction from the key so it reads as a push rather than a crossfade in place;
   `SmoothReveal` animates height for things that appear (the weigh-in out-of-range
   warning, the goal-rate row when you leave Maintain) so the panel grows instead of the
@@ -566,6 +594,63 @@ Things that only became visible on a real screen, and what they turned into:
   debug-only.
 - **No empty action rows.** A lone Pause button beside a blank gap reads as a layout
   bug; that space now says what state the routine is in.
+
+## Motion (1.1.0)
+
+The brief for 1.1.0 was "too basic for a fitness app — needs good animation and UX". The
+review behind it found the motion was nearly all missing, not wrong: a few bars eased,
+tabs cross-faded, everything else snapped. What was built, and the rules it follows:
+
+- **One vocabulary** — `lib/widgets/motion.dart`. Durations and curves by role (`Dur`,
+  `Ease`: Material 3's emphasized decelerate for arrivals, a gentle overshoot for things
+  that should land with weight), `Pressable` (presses in under the finger and springs
+  back, a real spring), `AnimatedNumber` (readouts count to their new value — digits are
+  tabular, or a counting number shivers), `Entrance`/`StaggerScope` (cards arrive in
+  reading order), `Haptics` by meaning. Everything collapses to zero duration under the
+  OS "remove animations" setting.
+- **The energy ring** — `lib/widgets/energy_ring.dart`. "Left to eat" was a 44pt number
+  over a 5px bar; it is now the centre of a ring of eaten against target, which counts
+  down as the arc grows when food is logged, and laps in amber when over.
+- **Fonts are bundled** — Inter and Roboto Mono, subset to Latin, ~385 KB, licences in
+  `assets/fonts` and on the licence page. Android's `monospace` was most of why the app
+  read as a default Material screen. Glyphs outside the subset (a food named in
+  Devanagari) fall back to the system font rather than going blank.
+- **Input made for the value.** The weigh-in is a ruler under a needle with a haptic
+  detent every 0.1 kg (typing still works — the number is the field). Setup uses rulers
+  for height and year of birth and cards for the choices.
+- **Every log can be taken back.** `Store.undoable` snapshots the state before an
+  action and restores it exactly — including side effects a hand-written inverse would
+  have to know about, like water ticking a due reminder — and refuses once anything else
+  has happened, so a stale Undo can never take a later edit with it. `test/store_test.dart`.
+
+### How it was checked
+
+`adb exec-out screencap` takes about a second per frame on the emulator — longer than
+any animation here. `test/filmstrip_test.dart` renders scenarios frame by frame at a
+fixed 1/30 s per `pump`, with the real fonts loaded, into `build/filmstrip/`; the frames
+are the animation, not a sample of it. It found three bugs a screenshot never would:
+
+- **Every animation on Today restarted half a second in.** `Entrance` returned the bare
+  child once its fade finished — a different tree, so Flutter remounted the card and the
+  ring and every counting number began again from zero. The wrapper now keeps one shape.
+- **Setup and tab transitions showed two screens at once** for most of a cross-fade.
+  Both now fade *through* — the old one is gone before the new one is legible.
+- **The tour's last picture spilled onto the page text.**
+
+Then on the device (release build, emulator, real input):
+
+- **`ShaderMask` did nothing under Impeller** at the ruler's edges while rendering fine
+  in tests (Skia). The fade is computed per tick instead.
+- **`repeat(reverse: true, count: n)` counts half-cycles.** The estimating chip's
+  "breathing" dot, written as three breaths, kept Today redrawing at 60fps for 10.8 s
+  after every arrival. It is one breath now, behind its own `RepaintBoundary`.
+
+Frame timing (`--dart-define=TB_PERF=true`, `lib/perf.dart`, Flutter's own per-frame
+numbers): a steady 60fps through every arrival and tab switch on the emulator, build
+0.4–0.7 ms per frame. Raster time on the emulator's emulated GPU sits near 16 ms per
+frame whatever is on screen, so it says little about a phone; real-GPU frame times are
+**not yet measured**. Idle CPU after Today has arrived: **0.00 s per 5 s** by the `/proc`
+method below — every animation ends.
 
 ## Performance
 

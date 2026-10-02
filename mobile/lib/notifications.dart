@@ -201,28 +201,26 @@ class Notifications {
     _ready = true;
   }
 
-  /// Ask for the notification permission — deliberately *not* at init.
+  /// Ask for the notification permission — deliberately *not* at init, and no longer
+  /// on the app's first frame either.
   ///
-  /// Requesting on the very first frame, before the app has said what reminders are or
-  /// why they exist, is the reliable way to get denied: the user is answering a
-  /// question they have no context for, and on both platforms a denial is close to
-  /// permanent — the app cannot re-prompt, only send them to Settings.
+  /// Requesting before the app has said what reminders are or why they exist is the
+  /// reliable way to get denied: the user is answering a question they have no context
+  /// for, and on both platforms a denial is close to permanent — the app cannot
+  /// re-prompt, only send them to Settings. So this runs when the user creates their
+  /// first routine, the one moment the answer obviously matters.
   ///
-  /// This runs once the tour has had its say instead. Nothing breaks if it is refused:
-  /// scheduling still succeeds, the notifications simply do not display.
-  static Future<void> requestPermission() async {
+  /// It asks for notifications ONLY. It used to follow up by opening Android's "Alarms
+  /// & reminders" settings page for exact timing, unprompted — a full-screen system
+  /// page dropped on someone who had just tapped "Allow". Exact timing is now offered
+  /// on the Routines screen, explained, behind a button the user presses themselves.
+  /// Refusing either costs punctuality or display, never the schedule itself.
+  static Future<void> requestNotifications() async {
     if (!_ready) return;
     if (Platform.isAndroid) {
       // Android 13+ requires an explicit grant; without it nothing ever appears.
       await _android.requestNotificationsPermission();
-      // Android 14+ additionally withholds exact alarms until asked. This opens a system
-      // settings page rather than a dialog, which is why it waits for this moment — the
-      // user has just been told what reminders are for. Refusal costs punctuality, not
-      // the feature, so the result is recorded and never blocks.
-      if (!(await _android.canScheduleExactNotifications() ?? false)) {
-        await _android.requestExactAlarmsPermission();
-      }
-_exactAllowed = await _android.canScheduleExactNotifications() ?? false;
+      _exactAllowed = await _android.canScheduleExactNotifications() ?? false;
       permissions.value = (
         notifications: await _android.areNotificationsEnabled() ?? true,
         exact: _exactAllowed,
