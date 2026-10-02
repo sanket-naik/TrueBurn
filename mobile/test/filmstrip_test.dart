@@ -98,15 +98,23 @@ Store seeded({bool profile = true, bool food = true, int days = 22}) {
 /// The whole app as a user meets it after the splash: theme, AppTheme, Shell — and,
 /// like TrueBurnApp, rebuilt whenever the store changes. Without that listener a
 /// mutation in a scenario changes the data and nothing on screen.
+///
+/// Built the way main.dart builds it: the palette provided ABOVE the Navigator, so
+/// sheets and routes read it live, and following the store's theme so a scenario can
+/// switch it mid-flight. [dark] forces dark regardless.
 Widget app(Store s, {bool dark = false, Widget? home}) {
-  final c = dark ? darkPalette : lightPalette;
   return ListenableBuilder(
     listenable: s,
-    builder: (_, _) => MaterialApp(
-      debugShowCheckedModeBanner: false,
-      theme: buildTheme(c, dark ? Brightness.dark : Brightness.light),
-      home: AppTheme(c: c, child: home ?? Shell(s)),
-    ),
+    builder: (_, _) {
+      final isDark = dark || s.theme == ThemeChoice.dark;
+      final c = isDark ? darkPalette : lightPalette;
+      return MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: buildTheme(c, isDark ? Brightness.dark : Brightness.light),
+        builder: (context, child) => AppTheme(c: c, child: child!),
+        home: home ?? Shell(s),
+      );
+    },
   );
 }
 
@@ -386,6 +394,47 @@ void main() {
     await f.run(0.8);
     showSettingsSheet(t.element(find.byType(TodayScreen)), s, focusWeighIn: true);
     await f.run(1.6);
+  });
+
+  // Phone report: switching theme with Settings open left the sheet in the old
+  // colours, and its text fields turned light-on-light.
+  scenario('theme_switch', (t, f) async {
+    final s = seeded();
+    await t.pumpWidget(f.wrap(app(s)));
+    await f.idle(1.5);
+    showSettingsSheet(t.element(find.byType(TodayScreen)), s, focusAbout: true);
+    await f.run(0.8);
+    s.setTheme(ThemeChoice.dark);
+    await f.run(0.5);
+    s.setTheme(ThemeChoice.light);
+    await f.run(0.5);
+  });
+
+  // Phone report: half a swipe on the intro left the old picture at the edge.
+  scenario('tour_swipe', (t, f) async {
+    final s = Store();
+    await t.pumpWidget(f.wrap(app(s, home: TourScreen(onDone: () {}))));
+    await f.idle(2);
+    final g = await t.startGesture(const Offset(300, 500));
+    for (var i = 0; i < 6; i++) {
+      await g.moveBy(const Offset(-30, 0));
+      await f.run(1 / 30);
+    }
+    await g.up();
+    await f.run(0.9);
+  });
+
+  // Phone report: the selected tab's pill sat through its label. Large text made it
+  // worse, so this runs at 1.3x.
+  scenario('nav_bigtext', (t, f) async {
+    t.platformDispatcher.textScaleFactorTestValue = 1.3;
+    addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+    final s = seeded();
+    await t.pumpWidget(f.wrap(app(s)));
+    await f.idle(1.5);
+    await f.frame();
+    await t.tap(find.text('Routines'));
+    await f.run(0.6);
   });
 
   scenario('today_estimating', (t, f) async {

@@ -88,30 +88,35 @@ class _TrueBurnAppState extends State<TrueBurnApp> {
             palette,
             isDark ? Brightness.dark : Brightness.light,
           ),
-          home: AppTheme(
-            c: palette,
-            // Out of the splash, the app arrives rather than swaps in: the splash
-            // fades away first and the next screen fades up with a slight settle.
-            child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 420),
-              switchInCurve: Ease.enter,
-              switchOutCurve: Ease.exit,
-              transitionBuilder: (child, a) => FadeTransition(
-                opacity: CurvedAnimation(parent: a, curve: const Interval(0.3, 1)),
-                child: ScaleTransition(
-                  scale: Tween(begin: 0.985, end: 1.0).animate(a),
-                  child: child,
-                ),
+          // The palette sits ABOVE the Navigator, so every route — sheets, the setup
+          // flow, dialogs — reads it live. It used to be provided inside `home`, which
+          // routes never see, so each sheet captured the palette as it opened and kept
+          // it: switch the theme with Settings open and the sheet stayed light while
+          // the text fields in it (which read the live Material theme) turned light-
+          // on-light and vanished. Reported from a phone.
+          builder: (context, child) => AppTheme(c: palette, child: child!),
+          home: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 420),
+            switchInCurve: Ease.enter,
+            switchOutCurve: Ease.exit,
+            transitionBuilder: (child, a) => FadeTransition(
+              opacity: CurvedAnimation(
+                parent: a,
+                curve: const Interval(0.3, 1),
               ),
-              child: !_ready
-                  ? const SplashScreen()
-                  // The tour sits between the splash and the app rather than over it:
-                  // a modal on top of a screen the user cannot read yet explains
-                  // nothing, and dismissing it would drop them somewhere unexplained.
-                  : store.tourSeen
-                  ? Shell(store)
-                  : TourScreen(onDone: store.markTourSeen),
+              child: ScaleTransition(
+                scale: Tween(begin: 0.985, end: 1.0).animate(a),
+                child: child,
+              ),
             ),
+            child: !_ready
+                ? const SplashScreen()
+                // The tour sits between the splash and the app rather than over it:
+                // a modal on top of a screen the user cannot read yet explains
+                // nothing, and dismissing it would drop them somewhere unexplained.
+                : store.tourSeen
+                ? Shell(store)
+                : TourScreen(onDone: store.markTourSeen),
           ),
         );
       },
@@ -252,6 +257,14 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
 /// Two plain icon-and-label buttons that only changed colour made the current tab a
 /// matter of reading the tint. A lifted pill behind the active icon is legible at a
 /// glance, and sliding it between tabs says which way you went.
+///
+/// THE PILL IS PINNED TO THE ICON SLOT, not centred in the bar. It used to be centred
+/// vertically in the whole item while the icon sat in the upper part of a centred
+/// column, so the pill landed half on the icon and half through the label — worse
+/// still with the phone's text size turned up, which made the label taller and moved
+/// the icon again. Now every item lays out from the top (a fixed gap, then the 32px
+/// icon slot) and the pill is positioned at exactly that slot, so the two cannot part
+/// at any text size; the bar grows to fit the label instead of clipping it.
 class _NavBar extends StatelessWidget {
   final int index;
   final ValueChanged<int> onChanged;
@@ -261,6 +274,8 @@ class _NavBar extends StatelessWidget {
     required this.onChanged,
     required this.items,
   });
+
+  static const _top = 8.0, _slotW = 64.0, _slotH = 32.0;
 
   @override
   Widget build(BuildContext context) {
@@ -277,92 +292,98 @@ class _NavBar extends StatelessWidget {
       ),
       child: SafeArea(
         top: false,
-        child: SizedBox(
-          height: 66,
-          child: Stack(
-            children: [
-              AnimatedAlign(
-                duration: motion(context, const Duration(milliseconds: 380)),
-                curve: Ease.enter,
-                alignment: Alignment(
-                  n == 1 ? 0 : -1 + 2 * index / (n - 1),
-                  -0.42,
-                ),
-                child: FractionallySizedBox(
-                  widthFactor: 1 / n,
-                  child: Center(
-                    child: Container(
-                      width: 60,
-                      height: 32,
-                      decoration: BoxDecoration(
-                        color: c.accentSoft,
-                        borderRadius: BorderRadius.circular(16),
-                      ),
+        child: LayoutBuilder(
+          builder: (context, box) {
+            final w = box.maxWidth / n;
+            return Stack(
+              children: [
+                AnimatedPositioned(
+                  duration: motion(context, const Duration(milliseconds: 380)),
+                  curve: Ease.enter,
+                  left: w * index + (w - _slotW) / 2,
+                  top: _top,
+                  width: _slotW,
+                  height: _slotH,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: c.accentSoft,
+                      borderRadius: BorderRadius.circular(_slotH / 2),
                     ),
                   ),
                 ),
-              ),
-              Row(
-                children: [
-                  for (var i = 0; i < n; i++)
-                    Expanded(
-                      child: Semantics(
-                        button: true,
-                        selected: i == index,
-                        label: items[i].$3,
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.opaque,
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    for (var i = 0; i < n; i++)
+                      Expanded(
+                        child: Semantics(
+                          button: true,
+                          selected: i == index,
+                          label: items[i].$3,
+                          excludeSemantics: true,
                           onTap: () => onChanged(i),
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              SizedBox(
-                                height: 32,
-                                child: Center(
-                                  child: AnimatedSwitcher(
-                                    duration: motion(context, Dur.quick),
-                                    transitionBuilder: (child, a) =>
-                                        ScaleTransition(
-                                          scale: Tween(
-                                            begin: 0.7,
-                                            end: 1.0,
-                                          ).animate(a),
-                                          child: FadeTransition(
-                                            opacity: a,
-                                            child: child,
-                                          ),
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () => onChanged(i),
+                            child: Padding(
+                              padding: const EdgeInsets.only(
+                                top: _top,
+                                bottom: 10,
+                              ),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  SizedBox(
+                                    height: _slotH,
+                                    child: Center(
+                                      child: AnimatedSwitcher(
+                                        duration: motion(context, Dur.quick),
+                                        transitionBuilder: (child, a) =>
+                                            ScaleTransition(
+                                              scale: Tween(
+                                                begin: 0.7,
+                                                end: 1.0,
+                                              ).animate(a),
+                                              child: FadeTransition(
+                                                opacity: a,
+                                                child: child,
+                                              ),
+                                            ),
+                                        child: Icon(
+                                          i == index
+                                              ? items[i].$2
+                                              : items[i].$1,
+                                          key: ValueKey(i == index),
+                                          size: 22,
+                                          color: i == index ? c.accent : c.ink3,
                                         ),
-                                    child: Icon(
-                                      i == index ? items[i].$2 : items[i].$1,
-                                      key: ValueKey(i == index),
-                                      size: 22,
-                                      color: i == index ? c.accent : c.ink3,
+                                      ),
                                     ),
                                   ),
-                                ),
+                                  const SizedBox(height: 4),
+                                  AnimatedDefaultTextStyle(
+                                    duration: motion(context, Dur.quick),
+                                    style: TextStyle(
+                                      fontFamily: sansFamily,
+                                      fontSize: 12,
+                                      fontWeight: i == index
+                                          ? FontWeight.w600
+                                          : FontWeight.w400,
+                                      color: i == index ? c.accent : c.ink3,
+                                    ),
+                                    child: Text(items[i].$3, maxLines: 1),
+                                  ),
+                                ],
                               ),
-                              const SizedBox(height: 3),
-                              AnimatedDefaultTextStyle(
-                                duration: motion(context, Dur.quick),
-                                style: TextStyle(
-                                  fontFamily: sansFamily,
-                                  fontSize: 11.5,
-                                  fontWeight: i == index
-                                      ? FontWeight.w600
-                                      : FontWeight.w400,
-                                  color: i == index ? c.accent : c.ink3,
-                                ),
-                                child: Text(items[i].$3),
-                              ),
-                            ],
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                ],
-              ),
-            ],
-          ),
+                  ],
+                ),
+              ],
+            );
+          },
         ),
       ),
     );

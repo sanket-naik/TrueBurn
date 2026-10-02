@@ -149,6 +149,14 @@ ThemeData _buildTheme(Palette c, Brightness b) => ThemeData(
         insetPadding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
         elevation: 0,
       ),
+      bottomSheetTheme: BottomSheetThemeData(
+        backgroundColor: c.surface,
+        modalBackgroundColor: c.surface,
+        surfaceTintColor: Colors.transparent,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+        ),
+      ),
       dialogTheme: DialogThemeData(
         backgroundColor: c.surface,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),

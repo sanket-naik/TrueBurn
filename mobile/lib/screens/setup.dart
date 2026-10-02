@@ -27,7 +27,6 @@ import '../widgets/primitives.dart';
 import '../widgets/ruler.dart';
 
 Future<void> showSetupFlow(BuildContext context, Store s) {
-  final c = AppTheme.of(context);
   return Navigator.of(context).push(PageRouteBuilder<void>(
     fullscreenDialog: true,
     transitionDuration: motion(context, const Duration(milliseconds: 420)),
@@ -35,7 +34,8 @@ Future<void> showSetupFlow(BuildContext context, Store s) {
     // Its own messenger, so a bar raised on Today — "Weight saved · Undo", which is
     // shown the moment this opens on day one — stays on Today. Without it the root
     // messenger presented the bar on this page too, over the Continue button.
-    pageBuilder: (ctx, _, _) => AppTheme(c: c, child: ScaffoldMessenger(child: _Setup(s))),
+    // The palette comes from above the Navigator (main.dart), live.
+    pageBuilder: (ctx, _, _) => ScaffoldMessenger(child: _Setup(s)),
     transitionsBuilder: (ctx, a, _, child) {
       final t = CurvedAnimation(parent: a, curve: Ease.enter, reverseCurve: Ease.exit);
       return FadeTransition(

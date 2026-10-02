@@ -540,8 +540,14 @@ class _Page extends StatelessWidget {
             children: [
               // The art gets a fixed block so the headline lands at the same height on
               // every page — otherwise paging reads as the text jumping around. It
-              // also lags the swipe slightly (parallax), so the picture and the words
-              // read as two layers rather than one sliding sheet.
+              // also moves a little FASTER than the swipe (parallax), so the picture
+              // and the words read as two layers rather than one sliding sheet.
+              //
+              // Faster, and gone by the time its page is 60% off screen. It was
+              // slower — it lagged the page — so a picture leaving to the left trailed
+              // a third of a screen behind its own page and sat half-visible at the
+              // edge of the next one, at 40% opacity, until the swipe had fully
+              // settled. Reported from a phone; the frames showed it plainly.
               SizedBox(
                 height: 210,
                 child: AnimatedBuilder(
@@ -551,8 +557,11 @@ class _Page extends StatelessWidget {
                         ? (pager.page ?? 0) - index
                         : 0.0;
                     return Transform.translate(
-                      offset: Offset(at * box.maxWidth * 0.35, 0),
-                      child: Opacity(opacity: (1 - at.abs() * 0.6).clamp(0.0, 1.0), child: child),
+                      offset: Offset(-at * box.maxWidth * 0.3, 0),
+                      child: Opacity(
+                        opacity: (1 - at.abs() / 0.6).clamp(0.0, 1.0),
+                        child: child,
+                      ),
                     );
                   },
                   child: Center(child: page.art(c, t)),

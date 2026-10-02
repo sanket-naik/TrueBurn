@@ -776,24 +776,26 @@ Future<T?> showAppSheet<T>(
   bool scrollable = true,
   ValueListenable<bool>? footerVisible,
 }) {
-  final c = AppTheme.of(context);
+  // The scrim is the one thing fixed at open; it is behind the sheet, plain black, and
+  // only its strength differs by theme. Everything ON the sheet reads the palette live
+  // (see the builder below and `bottomSheetTheme`), so a theme switched while the sheet
+  // is open repaints the sheet too.
+  final barrier = Colors.black.withValues(alpha: AppTheme.of(context).dark ? 0.5 : 0.38);
   return showModalBottomSheet<T>(
     context: context,
     isScrollControlled: true,
-    backgroundColor: c.surface,
-    barrierColor: Colors.black.withValues(alpha: c.dark ? 0.5 : 0.38),
+    barrierColor: barrier,
     // Slower in than the default and quicker out: arriving content is read, leaving
     // content is not.
     sheetAnimationStyle: AnimationStyle(
       duration: motion(context, const Duration(milliseconds: 380)),
       reverseDuration: motion(context, const Duration(milliseconds: 240)),
     ),
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
-    ),
-    builder: (ctx) => AppTheme(
-      c: c,
-      child: Padding(
+    // No backgroundColor or shape here: passed as arguments they are frozen at open.
+    // Left to `bottomSheetTheme`, the sheet takes them from the live theme.
+    builder: (ctx) {
+      final c = AppTheme.of(ctx);
+      return Padding(
         padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
         child: SafeArea(
           top: false,
@@ -839,8 +841,8 @@ Future<T?> showAppSheet<T>(
             ),
           ),
         ),
-      ),
-    ),
+      );
+    },
   );
 }
 
