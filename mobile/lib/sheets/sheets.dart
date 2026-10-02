@@ -10,12 +10,15 @@ import '../core/weight_trend.dart';
 import '../domain/clock.dart';
 import '../domain/foods.dart';
 import '../domain/insights.dart';
+import '../domain/meals.dart';
 import '../domain/routine.dart';
+import '../notifications.dart';
 import '../store.dart';
 import '../theme.dart';
 import '../widgets/motion.dart';
 import '../widgets/primitives.dart';
 import '../widgets/ruler.dart';
+import 'meals.dart';
 
 const _pad = EdgeInsets.fromLTRB(18, 12, 18, 24);
 
@@ -50,12 +53,17 @@ InputDecoration _dec(Palette c, String hint) => InputDecoration(
 /// behaviour the trend exists to prevent — so the sheet shows the trend the entry
 /// produces, with the 0.01 precision on the *movement*, which is where the small change
 /// actually lives (§4.1).
-Future<void> showWeighSheet(BuildContext context, Store s) =>
-    showAppSheet(context, (ctx) => _WeighSheet(s));
+///
+/// [date] fills in a past day instead of today. The trend preview is left out there: it
+/// is the arithmetic of APPENDING a point, and a point slotted into the middle of the
+/// series changes the trend from that day forward instead.
+Future<void> showWeighSheet(BuildContext context, Store s, {String? date}) =>
+    showAppSheet(context, (ctx) => _WeighSheet(s, date: date));
 
 class _WeighSheet extends StatefulWidget {
   final Store s;
-  const _WeighSheet(this.s);
+  final String? date;
+  const _WeighSheet(this.s, {this.date});
   @override
   State<_WeighSheet> createState() => _WeighSheetState();
 }
@@ -67,9 +75,22 @@ const _minKg = 25.0;
 const _maxKg = 350.0;
 
 class _WeighSheetState extends State<_WeighSheet> {
-  late double v = widget.s.weighIns.isNotEmpty
-      ? (widget.s.weighIns.last.kg * 10).round() / 10
-      : 75.0;
+  String get _day => widget.date ?? isoOf(DateTime.now());
+  bool get _past => _day != isoOf(DateTime.now());
+
+  /// Weigh-ins before the day being logged — what a past entry is checked against.
+  List<WeighIn> get _before =>
+      widget.s.weighIns.where((w) => w.date.compareTo(_day) < 0).toList();
+
+  /// That day's own weigh-in if it has one, else the latest before it.
+  late double v = () {
+    final own = widget.s.weighIns.where((w) => w.date == _day);
+    final base = own.isNotEmpty
+        ? own.first.kg
+        : (_past ? (_before.isEmpty ? null : _before.last.kg) : null) ??
+            (widget.s.weighIns.isNotEmpty ? widget.s.weighIns.last.kg : 75.0);
+    return (base * 10).round() / 10;
+  }();
 
   late final TextEditingController _ctl = TextEditingController(text: v.toStringAsFixed(1));
   late final FocusNode _focus = FocusNode()..addListener(_onFocus);
@@ -135,11 +156,11 @@ class _WeighSheetState extends State<_WeighSheet> {
   @override
   Widget build(BuildContext context) {
     final c = AppTheme.of(context);
-    final trend = weightTrend(widget.s.weighIns);
+    final trend = weightTrend(_past ? _before : widget.s.weighIns);
     final prev = trend.isNotEmpty ? trend.last.trend : v;
     final next = trend.isNotEmpty ? prev + trendAlpha * (v - prev) : v;
     final move = next - prev;
-    final loggedToday = widget.s.weighIns.any((w) => w.date == isoOf(DateTime.now()));
+    final loggedToday = widget.s.weighIns.any((w) => w.date == _day);
     // Checked against the trend it is about to join, not the last raw number — one
     // heavy morning should not make the next day's honest reading look suspicious.
     final check = checkWeighIn(v, trend.isEmpty ? null : prev);
@@ -150,6 +171,8 @@ class _WeighSheetState extends State<_WeighSheet> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text('Log weight', style: _title(c)),
+          if (_past)
+            Text('for ${dayLabel(_day)}', style: sans(c, size: 12.5, color: c.accent)),
           const SizedBox(height: 10),
           // The number *is* the input — tap it to type. The ruler under it is the fast
           // way; the field is there for anyone who would rather use the keyboard.
@@ -244,6 +267,10 @@ class _WeighSheetState extends State<_WeighSheet> {
             ),
           ),
           const SizedBox(height: 16),
+          if (_past)
+            Notice('Goes in on ${dayLabel(_day)}. The trend is worked out again from '
+                'that day on, so the days after it shift a little to fit.')
+          else
           Container(
             padding: const EdgeInsets.all(13),
             decoration: BoxDecoration(
@@ -295,7 +322,22 @@ class _WeighSheetState extends State<_WeighSheet> {
             'mean a bad week.',
             style: sans(c, size: 12, color: c.ink3),
           ),
-          const SizedBox(height: 16),
+          // A weigh-in on the wrong day, or one that should not exist, can be taken out.
+          if (loggedToday)
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                onPressed: () {
+                  final u = widget.s.undoable(() => widget.s.removeWeighIn(_day));
+                  showUndo(context, 'Removed the weigh-in for ${_past ? dayLabel(_day) : 'today'}',
+                      u.revert, icon: Icons.delete_outline_rounded);
+                  Navigator.pop(context);
+                },
+                child: Text('Remove this weigh-in', style: sans(c, size: 12.5, color: c.ink3)),
+              ),
+            )
+          else
+            const SizedBox(height: 16),
           Row(
             children: [
               Expanded(
@@ -310,10 +352,10 @@ class _WeighSheetState extends State<_WeighSheet> {
                     // otherwise save the value from before the last keystroke.
                     _commit();
                     final kg = v;
-                    final u = widget.s.undoable(() => widget.s.logWeight(kg));
+                    final u = widget.s.undoable(() => widget.s.logWeight(kg, date: widget.date));
                     Haptics.success();
                     showUndo(context, 'Weight ${loggedToday ? 'updated' : 'saved'} · '
-                        '${kg.toStringAsFixed(1)} kg', u.revert,
+                        '${kg.toStringAsFixed(1)} kg${_past ? ' for ${dayLabel(_day)}' : ''}', u.revert,
                         icon: Icons.monitor_weight_outlined);
                     Navigator.pop(context);
                   },
@@ -329,12 +371,21 @@ class _WeighSheetState extends State<_WeighSheet> {
 
 // ---------------------------------------------------------------------- food
 
-Future<void> showFoodSheet(BuildContext context, Store s, int consumed, double? target) {
+/// [date] logs to a past day instead of today — History's "add to this day" — and
+/// [meal] preselects the meal it goes under. Both default to now.
+Future<void> showFoodSheet(
+  BuildContext context,
+  Store s,
+  int consumed,
+  double? target, {
+  String? date,
+  Meal? meal,
+}) {
   final key = GlobalKey<_FoodSheetState>();
   final browsing = ValueNotifier(true);
   return showAppSheet(
     context,
-    (ctx) => _FoodSheet(s, consumed, target, browsing, key: key),
+    (ctx) => _FoodSheet(s, consumed, target, browsing, date: date, meal: meal, key: key),
     // The sheet owns its own lazy list, so it must not be wrapped in another scroll
     // view — see showAppSheet.
     scrollable: false,
@@ -350,12 +401,25 @@ Future<void> showFoodSheet(BuildContext context, Store s, int consumed, double? 
   );
 }
 
+const _monthsShort = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec', //
+];
+
+String dayLabel(String date) {
+  final d = DateTime.parse(date);
+  return '${dowShort[d.weekday % 7]} ${d.day} ${_monthsShort[d.month - 1]}';
+}
+
 class _FoodSheet extends StatefulWidget {
   final Store s;
   final int consumed;
   final double? target;
   final ValueNotifier<bool> browsing;
-  const _FoodSheet(this.s, this.consumed, this.target, this.browsing, {super.key});
+  final String? date;
+  final Meal? meal;
+  const _FoodSheet(this.s, this.consumed, this.target, this.browsing,
+      {this.date, this.meal, super.key});
   @override
   State<_FoodSheet> createState() => _FoodSheetState();
 }
@@ -369,10 +433,20 @@ class _FoodSheetState extends State<_FoodSheet> {
   String q = '';
   Food? pick;
   double qty = 1;
+  SavedMeal? mealPick;
   bool customOpen = false;
   final nameCtl = TextEditingController();
   final kcalCtl = TextEditingController();
   final _search = TextEditingController();
+
+  /// Which meal this goes under. It used to be whatever the clock said, unchangeable —
+  /// so lunch logged at four o'clock filed itself as a snack, and a past day had no
+  /// clock at all. Now it starts there and can be moved.
+  late Meal _meal = widget.meal ?? mealFor(minutesOfDay(DateTime.now()));
+
+  String get _today => isoOf(DateTime.now());
+  String get _day => widget.date ?? _today;
+  bool get _past => _day != _today;
 
   @override
   void dispose() {
@@ -382,202 +456,334 @@ class _FoodSheetState extends State<_FoodSheet> {
     super.dispose();
   }
 
+  void _done(String message, bool Function() undo, IconData icon) {
+    Haptics.light();
+    showUndo(context, message, undo, icon: icon);
+    Navigator.pop(context);
+  }
+
+  String get _where => _past ? ' to ${dayLabel(_day)}' : '';
+
+  Widget _mealChooser(Palette c) => SegControl<Meal>(
+        compact: true,
+        value: _meal,
+        onChanged: (m) => setState(() => _meal = m),
+        options: [for (final m in Meal.values) (m, m.label)],
+      );
+
+  /// Where this lands on its day, before it is committed.
+  Widget _landing(Palette c, int kcal) {
+    final after = widget.consumed + kcal;
+    final target = _past ? null : widget.target;
+    return Container(
+      padding: const EdgeInsets.all(13),
+      decoration: BoxDecoration(color: c.sunken, borderRadius: BorderRadius.circular(12)),
+      child: Column(children: [
+        Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+          Text('Adding', style: sans(c)),
+          Num('$kcal kcal', size: 17),
+        ]),
+        if (target != null) ...[
+          const SizedBox(height: 10),
+          Meter(after / target * 100, over: after > target),
+          const SizedBox(height: 8),
+          Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+            Text.rich(TextSpan(children: [
+              TextSpan(text: 'Takes you to ', style: sans(c, size: 12)),
+              TextSpan(text: '$after', style: mono(c, size: 12)),
+              TextSpan(text: ' of ', style: sans(c, size: 12)),
+              TextSpan(text: target.round().toString(), style: mono(c, size: 12)),
+            ])),
+            Text(
+              after > target ? 'over by ${after - target.round()}' : '${target.round() - after} left',
+              style: sans(c, size: 12, color: after > target ? c.warn : c.ink2),
+            ),
+          ]),
+        ] else if (_past) ...[
+          const SizedBox(height: 6),
+          Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+            Text('${dayLabel(_day)} becomes', style: sans(c, size: 12)),
+            Text('$after kcal', style: mono(c, size: 12)),
+          ]),
+        ],
+      ]),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = AppTheme.of(context);
     // Told after the frame, never during it: the footer is built by the sheet around
     // this widget, and notifying it mid-build is a setState during build.
-    final browse = pick == null && !customOpen;
+    final browse = pick == null && mealPick == null && !customOpen;
     if (widget.browsing.value != browse) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) widget.browsing.value = browse;
       });
     }
+    if (customOpen) return _custom(c);
+    if (mealPick != null) return _mealView(c, mealPick!);
+    if (pick != null) return _pickView(c, pick!);
+    return _browse(c);
+  }
 
-    if (customOpen) {
-      final kc = int.tryParse(kcalCtl.text) ?? 0;
-      return Padding(
+  // ----------------------------------------------------------- your own food
+
+  Widget _custom(Palette c) {
+    final kc = int.tryParse(kcalCtl.text) ?? 0;
+    return Padding(
+      padding: _pad,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Add your own', style: _title(c)),
+          const SizedBox(height: 14),
+          // Cooked from parts? That is a recipe, and building it from its ingredients
+          // once beats guessing the whole dish every time.
+          Panel(
+            padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+            onTap: () async {
+              final food = await showRecipeSheet(context, widget.s, initialName: nameCtl.text.trim());
+              if (!mounted || food == null) return;
+              setState(() {
+                customOpen = false;
+                pick = food;
+                qty = 1;
+              });
+            },
+            child: Row(children: [
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  color: Color.alphaBlend(c.accent.withValues(alpha: 0.10), c.surface),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(Icons.soup_kitchen_outlined, color: c.accent, size: 20),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('Build a recipe', style: cardTitle(c)),
+                  Text('From its ingredients — for anything home-cooked',
+                      style: sans(c, size: 12, color: c.ink2)),
+                ]),
+              ),
+              Icon(Icons.chevron_right_rounded, color: c.ink3),
+            ]),
+          ),
+          const SizedBox(height: 16),
+          Text('Or a single food', style: sans(c, size: 12.5, color: c.ink3)),
+          const SizedBox(height: 10),
+          const Label('What is it'),
+          const SizedBox(height: 8),
+          TextField(
+            controller: nameCtl,
+            textCapitalization: TextCapitalization.sentences,
+            decoration: _dec(c, 'Protein bar'),
+            onChanged: (_) => setState(() {}),
+          ),
+          const SizedBox(height: 12),
+          const Label('Calories in one serving'),
+          const SizedBox(height: 8),
+          TextField(
+            controller: kcalCtl,
+            keyboardType: TextInputType.number,
+            style: mono(c, size: 14),
+            decoration: _dec(c, '160'),
+            onChanged: (_) => setState(() {}),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            'Saved for reuse, so next time it is one tap. A rough number you use every '
+            'time beats an exact number you re-guess — re-guessing biases the expenditure '
+            'measurement.',
+            style: sans(c, size: 12, color: c.ink3),
+          ),
+          const SizedBox(height: 16),
+          Row(children: [
+            Expanded(
+              child: SecondaryButton('Back', onTap: () => setState(() => customOpen = false)),
+            ),
+            const SizedBox(width: 9),
+            Expanded(
+              child: PrimaryButton(
+                'Save and add',
+                onTap: nameCtl.text.trim().isEmpty || kc <= 0
+                    ? null
+                    : () {
+                        final name = nameCtl.text.trim();
+                        final u = widget.s.undoable(() => widget.s
+                            .addCustomFood(name, kc, date: widget.date, meal: _meal));
+                        _done('Saved and added $name · $kc kcal$_where', u.revert,
+                            Icons.restaurant_rounded);
+                      },
+              ),
+            ),
+          ]),
+        ],
+      ),
+    );
+  }
+
+  // ----------------------------------------------------------- one food
+
+  Widget _pickView(Palette c, Food f) {
+    final kcal = (f.k * qty).round();
+    final recipe = widget.s.recipeFor(f.n);
+    final mine = widget.s.customFoods.any((x) => x.n == f.n);
+    return Padding(
+      padding: _pad,
+      child: Column(
+        // Shrink-wrapped: the sheet is sized by its content, and a full-height column
+        // left the quantity step floating in a sheet built for the list.
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(f.n, style: _title(c)),
+          if (_past) ...[
+            const SizedBox(height: 2),
+            Text('for ${dayLabel(_day)}', style: sans(c, size: 12.5, color: c.accent)),
+          ],
+          const SizedBox(height: 12),
+          _mealChooser(c),
+          const SizedBox(height: 16),
+          _QtyStepper(qty: qty, unit: f.u, onChanged: (v) => setState(() => qty = v)),
+          const SizedBox(height: 16),
+          // Show where this lands before committing, so the decision is informed rather
+          // than something you check afterwards and regret.
+          _landing(c, kcal),
+          if (recipe != null || mine) ...[
+            const SizedBox(height: 4),
+            Row(children: [
+              if (recipe != null)
+                TextButton.icon(
+                  onPressed: () async {
+                    final food = await showRecipeSheet(context, widget.s, recipe: recipe);
+                    if (!mounted) return;
+                    // Saved: carry on with the updated food. Deleted: back to the list.
+                    setState(() => pick = food ?? (widget.s.recipeFor(f.n) == null ? null : f));
+                  },
+                  icon: Icon(Icons.edit_outlined, size: 17, color: c.accent),
+                  label: Text('Edit recipe', style: sans(c, size: 13, color: c.accent)),
+                ),
+              const Spacer(),
+              if (recipe == null && mine)
+                TextButton(
+                  onPressed: () {
+                    final u = widget.s.undoable(() => widget.s.deleteCustomFood(f.n));
+                    showUndo(context, 'Removed ${f.n} from your foods', u.revert,
+                        icon: Icons.delete_outline_rounded);
+                    setState(() => pick = null);
+                  },
+                  child: Text('Remove from your foods', style: sans(c, size: 12.5, color: c.ink3)),
+                ),
+            ]),
+          ],
+          const SizedBox(height: 12),
+          Row(children: [
+            Expanded(child: SecondaryButton('Back', onTap: () => setState(() => pick = null))),
+            const SizedBox(width: 9),
+            Expanded(
+              child: PrimaryButton(
+                'Add $kcal kcal',
+                icon: Icons.add_rounded,
+                onTap: () {
+                  final u = widget.s
+                      .undoable(() => widget.s.addEntry(f, qty, date: widget.date, meal: _meal));
+                  _done('Added ${f.n} · $kcal kcal$_where', u.revert, Icons.restaurant_rounded);
+                },
+              ),
+            ),
+          ]),
+        ],
+      ),
+    );
+  }
+
+  // ----------------------------------------------------------- a saved meal
+
+  Widget _mealView(Palette c, SavedMeal m) => Padding(
         padding: _pad,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Add your own', style: _title(c)),
-            const SizedBox(height: 16),
-            const Label('What is it'),
-            const SizedBox(height: 8),
-            TextField(
-              controller: nameCtl,
-              decoration: _dec(c, "Amma's sambar"),
-              onChanged: (_) => setState(() {}),
-            ),
-            const SizedBox(height: 12),
-            const Label('Calories in one serving'),
-            const SizedBox(height: 8),
-            TextField(
-              controller: kcalCtl,
-              keyboardType: TextInputType.number,
-              style: mono(c, size: 14),
-              decoration: _dec(c, '160'),
-              onChanged: (_) => setState(() {}),
-            ),
-            const SizedBox(height: 12),
+            Text(m.name, style: _title(c)),
+            const SizedBox(height: 2),
             Text(
-              'Saved for reuse, so next time it is one tap. A rough number you use every '
-              'time beats an exact number you re-guess — re-guessing biases the expenditure '
-              'measurement.',
-              style: sans(c, size: 12, color: c.ink3),
+              '${m.items.length} item${m.items.length == 1 ? '' : 's'}'
+              '${_past ? ' · for ${dayLabel(_day)}' : ''}',
+              style: sans(c, size: 12.5, color: _past ? c.accent : c.ink3),
             ),
-            const SizedBox(height: 16),
-            Row(
-              children: [
-                Expanded(
-                  child: SecondaryButton(
-                    'Back',
-                    onTap: () => setState(() => customOpen = false),
+            const SizedBox(height: 12),
+            _mealChooser(c),
+            const SizedBox(height: 12),
+            for (final it in m.items)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 5),
+                child: Row(children: [
+                  Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(it.name, style: TextStyle(fontSize: 14, color: c.ink)),
+                      Text(
+                          '${it.qty % 1 == 0 ? it.qty.toInt() : it.qty.toStringAsFixed(1)} × ${it.unit}',
+                          style: sans(c, size: 11.5, color: c.ink3)),
+                    ]),
                   ),
-                ),
-                const SizedBox(width: 9),
-                Expanded(
-                  child: PrimaryButton(
-                    'Save and add',
-                    onTap: nameCtl.text.trim().isEmpty || kc <= 0
-                        ? null
-                        : () {
-                            final name = nameCtl.text.trim();
-                            final u = widget.s
-                                .undoable(() => widget.s.addCustomFood(name, kc));
-                            Haptics.light();
-                            showUndo(context, 'Saved and added $name · $kc kcal', u.revert,
-                                icon: Icons.restaurant_rounded);
-                            Navigator.pop(context);
-                          },
-                  ),
-                ),
-              ],
+                  Text('${it.kcal}', style: mono(c, size: 13, color: c.ink2)),
+                ]),
+              ),
+            const SizedBox(height: 10),
+            _landing(c, m.kcal),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                onPressed: () {
+                  final u = widget.s.undoable(() => widget.s.deleteSavedMeal(m.id));
+                  showUndo(context, 'Deleted the saved meal “${m.name}”', u.revert,
+                      icon: Icons.delete_outline_rounded);
+                  setState(() => mealPick = null);
+                },
+                child: Text('Delete this meal', style: sans(c, size: 12.5, color: c.ink3)),
+              ),
             ),
+            Row(children: [
+              Expanded(child: SecondaryButton('Back', onTap: () => setState(() => mealPick = null))),
+              const SizedBox(width: 9),
+              Expanded(
+                child: PrimaryButton(
+                  'Add ${m.items.length} · ${m.kcal} kcal',
+                  icon: Icons.add_rounded,
+                  onTap: () {
+                    final u = widget.s.undoable(
+                        () => widget.s.logSavedMeal(m, date: widget.date, meal: _meal));
+                    _done('Logged “${m.name}” · ${m.kcal} kcal$_where', u.revert,
+                        Icons.bookmark_added_rounded);
+                  },
+                ),
+              ),
+            ]),
           ],
         ),
       );
-    }
 
-    if (pick != null) {
-      final kcal = (pick!.k * qty).round();
-      final after = widget.consumed + kcal;
-      return Padding(
-        padding: _pad,
-        child: Column(
-          // Shrink-wrapped: the sheet is sized by its content, and a full-height
-          // column left the quantity step floating in a sheet built for the list.
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Expanded(child: Text(pick!.n, style: _title(c))),
-                Num(
-                  mealFor(minutesOfDay(DateTime.now())).label.toUpperCase(),
-                  size: 11,
-                  color: c.ink3,
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            _QtyStepper(qty: qty, unit: pick!.u, onChanged: (v) => setState(() => qty = v)),
-            const SizedBox(height: 16),
-            // Show where this lands before committing, so the decision is informed rather
-            // than something you check afterwards and regret.
-            Container(
-              padding: const EdgeInsets.all(13),
-              decoration: BoxDecoration(
-                color: c.sunken,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Column(
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text('Adding', style: sans(c)),
-                      Num('$kcal kcal', size: 17),
-                    ],
-                  ),
-                  if (widget.target != null) ...[
-                    const SizedBox(height: 10),
-                    // Where this lands against the day, before it is committed.
-                    Meter(after / widget.target! * 100, over: after > widget.target!),
-                    const SizedBox(height: 8),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text.rich(
-                          TextSpan(
-                            children: [
-                              TextSpan(text: 'Takes you to ', style: sans(c, size: 12)),
-                              TextSpan(text: '$after', style: mono(c, size: 12)),
-                              TextSpan(text: ' of ', style: sans(c, size: 12)),
-                              TextSpan(
-                                text: widget.target!.round().toString(),
-                                style: mono(c, size: 12),
-                              ),
-                            ],
-                          ),
-                        ),
-                        Text(
-                          after > widget.target!
-                              ? 'over by ${after - widget.target!.round()}'
-                              : '${widget.target!.round() - after} left',
-                          style: sans(
-                            c,
-                            size: 12,
-                            color: after > widget.target! ? c.warn : c.ink2,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            const SizedBox(height: 16),
-            Row(
-              children: [
-                Expanded(
-                  child: SecondaryButton('Back', onTap: () => setState(() => pick = null)),
-                ),
-                const SizedBox(width: 9),
-                Expanded(
-                  child: PrimaryButton(
-                    'Add $kcal kcal',
-                    icon: Icons.add_rounded,
-                    onTap: () {
-                      final f = pick!;
-                      final u = widget.s.undoable(() => widget.s.addEntry(f, qty));
-                      Haptics.light();
-                      showUndo(context, 'Added ${f.n} · $kcal kcal', u.revert,
-                          icon: Icons.restaurant_rounded);
-                      Navigator.pop(context);
-                    },
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
-      );
-    }
+  // ----------------------------------------------------------- the list
 
-    final now = DateTime.now();
-    final meal = mealFor(minutesOfDay(now));
+  Widget _browse(Palette c) {
     final log = widget.s.loggedItems;
-    final repeat = repeatableMeal(log, meal, isoOf(now));
+    // Repeating "last breakfast" is about now; offered on a past day it would file
+    // yesterday's breakfast under the day being filled in, which is not what it says.
+    final repeat = _past ? null : repeatableMeal(log, _meal, _today);
+    final meals = matchMeals(q, widget.s.savedMeals);
 
     final groups = q.trim().isEmpty
         ? browseGroups(
             widget.s.recents,
             widget.s.customFoods,
-            habitual: habitualFor(log, meal),
-            habitLabel: 'Usually at ${meal.label.toLowerCase()}',
+            habitual: habitualFor(log, _meal),
+            habitLabel: 'Usually at ${_meal.label.toLowerCase()}',
           )
         : [
             FoodGroup(
@@ -587,6 +793,10 @@ class _FoodSheetState extends State<_FoodSheet> {
           ];
 
     final rows = <_FoodRow>[
+      if (meals.isNotEmpty) ...[
+        const _FoodRow.header('Your meals'),
+        for (final m in meals) _FoodRow.meal(m),
+      ],
       for (final g in groups) ...[
         _FoodRow.header(g.label),
         for (final f in g.items) _FoodRow.item(f),
@@ -599,16 +809,18 @@ class _FoodSheetState extends State<_FoodSheet> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text('Add food', style: _title(c)),
+          if (_past) ...[
+            const SizedBox(height: 2),
+            Text('to ${dayLabel(_day)} · ${_meal.label.toLowerCase()}',
+                style: sans(c, size: 12.5, color: c.accent)),
+          ],
           const SizedBox(height: 12),
           if (repeat != null && q.trim().isEmpty) ...[
             _RepeatMealCard(
               repeat: repeat,
               onTap: () {
                 final u = widget.s.undoable(() => widget.s.repeatMeal(repeat));
-                Haptics.light();
-                showUndo(context, 'Logged ${repeat.items.length} items again', u.revert,
-                    icon: Icons.replay_rounded);
-                Navigator.pop(context);
+                _done('Logged ${repeat.items.length} items again', u.revert, Icons.replay_rounded);
               },
             ),
             const SizedBox(height: 12),
@@ -640,24 +852,56 @@ class _FoodSheetState extends State<_FoodSheet> {
             child: ListView.builder(
               padding: EdgeInsets.zero,
               itemCount: rows.length,
-              itemExtent: null,
               itemBuilder: (ctx, i) {
                 final row = rows[i];
                 if (row.header != null) {
                   return Padding(
                     padding: EdgeInsets.fromLTRB(10, i == 0 ? 0 : 14, 10, 4),
-                    child: Row(
-                      children: [
-                        Label(row.header!),
-                        const Spacer(),
-                        // The unit lives in the header rather than on every row, where
-                        // it would treble the ink in that column to repeat one word.
-                        Text('KCAL', style: labelStyle(c)),
-                      ],
+                    child: Row(children: [
+                      Label(row.header!),
+                      const Spacer(),
+                      // The unit lives in the header rather than on every row, where
+                      // it would treble the ink in that column to repeat one word.
+                      Text('KCAL', style: labelStyle(c)),
+                    ]),
+                  );
+                }
+                final m = row.meal;
+                if (m != null) {
+                  return InkWell(
+                    onTap: () => setState(() => mealPick = m),
+                    borderRadius: BorderRadius.circular(10),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
+                      child: Row(children: [
+                        Container(
+                          width: 30,
+                          height: 30,
+                          margin: const EdgeInsets.only(right: 10),
+                          decoration: BoxDecoration(
+                            color: Color.alphaBlend(c.accent.withValues(alpha: 0.10), c.surface),
+                            borderRadius: BorderRadius.circular(9),
+                          ),
+                          child: Icon(Icons.bookmark_rounded, size: 16, color: c.accent),
+                        ),
+                        Expanded(
+                          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                            Text(m.name, style: TextStyle(fontSize: 13.5, color: c.ink)),
+                            Text(
+                              m.items.map((e) => e.name).join(' · '),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: sans(c, size: 11.5, color: c.ink3),
+                            ),
+                          ]),
+                        ),
+                        Num('${m.kcal}', size: 12.5, color: c.ink2),
+                      ]),
                     ),
                   );
                 }
                 final f = row.food!;
+                final recipe = widget.s.recipeFor(f.n) != null;
                 return InkWell(
                   onTap: () => setState(() {
                     pick = f;
@@ -667,21 +911,16 @@ class _FoodSheetState extends State<_FoodSheet> {
                   borderRadius: BorderRadius.circular(10),
                   child: Padding(
                     padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 10),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(f.n,
-                                  style: TextStyle(fontSize: 13.5, color: c.ink)),
-                              Text(f.u, style: sans(c, size: 11.5, color: c.ink3)),
-                            ],
-                          ),
-                        ),
-                        Num('${f.k}', size: 12.5, color: c.ink2),
-                      ],
-                    ),
+                    child: Row(children: [
+                      Expanded(
+                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          Text(f.n, style: TextStyle(fontSize: 13.5, color: c.ink)),
+                          Text(recipe ? '${f.u} · your recipe' : f.u,
+                              style: sans(c, size: 11.5, color: recipe ? c.accent : c.ink3)),
+                        ]),
+                      ),
+                      Num('${f.k}', size: 12.5, color: c.ink2),
+                    ]),
                   ),
                 );
               },
@@ -700,8 +939,16 @@ class _FoodSheetState extends State<_FoodSheet> {
 class _FoodRow {
   final String? header;
   final Food? food;
-  const _FoodRow.header(this.header) : food = null;
-  const _FoodRow.item(this.food) : header = null;
+  final SavedMeal? meal;
+  const _FoodRow.header(this.header)
+      : food = null,
+        meal = null;
+  const _FoodRow.item(this.food)
+      : header = null,
+        meal = null;
+  const _FoodRow.meal(this.meal)
+      : header = null,
+        food = null;
 }
 
 // ------------------------------------------------------------- one entry
@@ -1213,11 +1460,14 @@ Future<void> showSettingsSheet(
   Store s, {
   bool focusQuietHours = false,
   bool focusAbout = false,
+  bool focusWeighIn = false,
 }) =>
     showAppSheet(
   context,
   (ctx) => _SettingsSheet(s,
-      focusQuietHours: focusQuietHours, focusAbout: focusAbout),
+      focusQuietHours: focusQuietHours,
+      focusAbout: focusAbout,
+      focusWeighIn: focusWeighIn),
   // Pinned. `showAppSheet` already provides the scroll view, so Done must not live
   // inside the scrolling content — settings is long enough that it would sit below
   // the fold on every phone.
@@ -1228,8 +1478,9 @@ class _SettingsSheet extends StatefulWidget {
   final Store s;
   final bool focusQuietHours;
   final bool focusAbout;
+  final bool focusWeighIn;
   const _SettingsSheet(this.s,
-      {this.focusQuietHours = false, this.focusAbout = false});
+      {this.focusQuietHours = false, this.focusAbout = false, this.focusWeighIn = false});
   @override
   State<_SettingsSheet> createState() => _SettingsSheetState();
 }
@@ -1237,6 +1488,7 @@ class _SettingsSheet extends StatefulWidget {
 class _SettingsSheetState extends State<_SettingsSheet> {
   final _quietKey = GlobalKey();
   final _aboutKey = GlobalKey();
+  final _weighKey = GlobalKey();
 
   /// Briefly ringed after an arrival that scrolled here.
   ///
@@ -1248,8 +1500,12 @@ class _SettingsSheetState extends State<_SettingsSheet> {
   @override
   void initState() {
     super.initState();
-    final target = widget.focusAbout ? _aboutKey : _quietKey;
-    if (!widget.focusQuietHours && !widget.focusAbout) return;
+    final target = widget.focusAbout
+        ? _aboutKey
+        : widget.focusWeighIn
+            ? _weighKey
+            : _quietKey;
+    if (!widget.focusQuietHours && !widget.focusAbout && !widget.focusWeighIn) return;
     // After the first frame, so the section exists and the sheet's own scroll view is
     // attached. Guarded on mounted because the sheet can be dismissed before it runs.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1351,6 +1607,16 @@ class _SettingsSheetState extends State<_SettingsSheet> {
         to: from ? null : clockOf(t.hour * 60 + t.minute),
       ),
     );
+  }
+
+  Future<void> _pickWeighTime() async {
+    final cur = minsOf(widget.s.weighAt ?? '07:30');
+    final t = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay(hour: cur ~/ 60, minute: cur % 60),
+    );
+    if (t == null) return;
+    setState(() => widget.s.setWeighReminder(clockOf(t.hour * 60 + t.minute)));
   }
 
   Future<void> _confirmErase() async {
@@ -1596,6 +1862,76 @@ class _SettingsSheetState extends State<_SettingsSheet> {
               ),
             ],
           ),
+          const SizedBox(height: 12),
+
+          _highlight(
+              active: widget.focusWeighIn,
+              child: _group(
+            c,
+            'Weigh-in reminder',
+            'One nudge each morning, skipped on days you have already weighed in. '
+                'After a week with no weigh-in it switches itself off rather than keep '
+                'asking. Quiet hours do not apply to it — you chose its time.',
+            [
+              Row(children: [
+                Expanded(
+                  child: Text(
+                    s.weighAt == null ? 'Off' : 'Every morning at ${ampm(s.weighAt!)}',
+                    style: sans(c, size: 14, color: s.weighAt == null ? c.ink3 : c.ink),
+                  ),
+                ),
+                Switch(
+                  value: s.weighAt != null,
+                  onChanged: (on) {
+                    setState(() => s.setWeighReminder(on ? '07:30' : null));
+                    // Switching it on is the moment notifications start to matter.
+                    if (on) s.askForRemindersOnce();
+                  },
+                ),
+              ]),
+              SmoothReveal(
+                visible: s.weighAt != null,
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: _timeField(c, 'At', s.weighAt ?? '07:30', _pickWeighTime),
+                ),
+              ),
+              // What Android is withholding, said where the reminder is set. Without
+              // exact timing a 7:30 reminder can arrive at 8:25 — for a "before
+              // breakfast" nudge that is most of its point — and without notifications
+              // it never arrives at all. Only once the prompt has been answered: never
+              // asked is not refused.
+              if (s.weighAt != null && s.notifAsked)
+                ValueListenableBuilder<({bool notifications, bool exact})>(
+                  valueListenable: Notifications.permissions,
+                  builder: (context, p, _) {
+                    if (p.notifications && p.exact) return const SizedBox.shrink();
+                    final off = !p.notifications;
+                    return Padding(
+                      padding: const EdgeInsets.only(top: 10),
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                        Notice(
+                          off
+                              ? 'Android is blocking notifications for TrueBurn, so the '
+                                  'reminder cannot appear.'
+                              : 'Android may hold it back by up to an hour unless exact '
+                                  'timing is allowed.',
+                          tone: off ? 'warn' : 'plain',
+                        ),
+                        const SizedBox(height: 8),
+                        SecondaryButton(
+                          off ? 'Turn on notifications' : 'Allow exact timing',
+                          onTap: off
+                              ? Notifications.openNotificationSettings
+                              : Notifications.openExactAlarmSettings,
+                        ),
+                      ]),
+                    );
+                  },
+                ),
+            ],
+            key: _weighKey,
+          )),
           const SizedBox(height: 12),
 
           _highlight(

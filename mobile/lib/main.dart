@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'screens/routines.dart';
 import 'screens/today.dart';
 import 'screens/tour.dart';
+import 'sheets/sheets.dart';
 import 'notifications.dart';
 import 'perf.dart' as perf;
 import 'splash.dart';
@@ -144,10 +145,27 @@ class Shell extends StatefulWidget {
 class _ShellState extends State<Shell> with WidgetsBindingObserver {
   int _tab = 0;
 
+  /// Weigh-in reminder taps already acted on. Static, because the count it compares
+  /// against is static too: a Shell rebuilt later must not replay an old tap.
+  static int _weighTapsSeen = 0;
+
+  /// A tapped weigh-in reminder lands on the weigh-in itself — Today, sheet open.
+  void _onWeighTap() {
+    if (Notifications.openWeighIn.value <= _weighTapsSeen) return;
+    _weighTapsSeen = Notifications.openWeighIn.value;
+    if (_tab != 0) setState(() => _tab = 0);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) showWeighSheet(context, widget.store);
+    });
+  }
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    Notifications.openWeighIn.addListener(_onWeighTap);
+    // A cold start FROM the reminder was recorded before this screen existed.
+    _onWeighTap();
     // No permission ask here any more. This used to request notifications on the
     // first frame of the app and then open Android's "Alarms & reminders" settings
     // page straight after — two interruptions before the app had done anything, for a
@@ -158,6 +176,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    Notifications.openWeighIn.removeListener(_onWeighTap);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }

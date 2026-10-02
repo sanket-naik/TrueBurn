@@ -27,6 +27,14 @@ import 'domain/clock.dart';
 import 'domain/routine.dart';
 
 const channelId = 'routines';
+
+/// Its own channel, so the morning nudge can be silenced in Android's settings without
+/// silencing the routines the user built — they are different promises.
+const weighChannelId = 'weigh_in';
+
+/// The payload a weigh-in reminder carries: tapping it opens the weigh-in, not just
+/// the app.
+const weighPayload = 'weigh';
 const actionDone = 'DONE';
 const actionSnooze = 'SNOOZE';
 const actionSkip = 'SKIP';
@@ -105,6 +113,10 @@ void onBackgroundResponse(NotificationResponse r) {
 }
 
 void _onForegroundResponse(NotificationResponse r) {
+  if (r.payload == weighPayload) {
+    Notifications.openWeighIn.value++;
+    return;
+  }
   if (r.actionId != actionDone) return;
   final p = r.payload;
   if (p != null && p.contains('|')) _queue(p);
@@ -159,6 +171,12 @@ class Notifications {
         description: 'Reminders you created.',
         importance: Importance.defaultImportance,
       ));
+      await _android.createNotificationChannel(const AndroidNotificationChannel(
+        weighChannelId,
+        'Weigh-in reminder',
+        description: 'One nudge each morning, skipped once you have weighed in.',
+        importance: Importance.defaultImportance,
+      ));
       // Read, not requested: this only reports what Android already allows. The ask
       // belongs with the notification prompt, where the user has context.
       _exactAllowed = await _android.canScheduleExactNotifications() ?? false;
@@ -199,7 +217,26 @@ class Notifications {
       );
     }
     _ready = true;
+
+    // Opened BY a weigh-in reminder, from cold: no response callback fires for that —
+    // the launch itself is the tap — so it is read here and left for the Shell.
+    try {
+      final launch = Platform.isAndroid
+          ? await _android.getNotificationAppLaunchDetails()
+          : await _ios.getNotificationAppLaunchDetails();
+      if (launch?.didNotificationLaunchApp == true &&
+          launch?.notificationResponse?.payload == weighPayload) {
+        openWeighIn.value++;
+      }
+    } catch (_) {
+      // Only a shortcut; the app opens normally without it.
+    }
   }
+
+  /// Bumped when a weigh-in reminder is tapped. The Shell listens and opens the
+  /// weigh-in sheet — the reminder's whole job is to get a number in, so it should
+  /// land on the one control that does that.
+  static final ValueNotifier<int> openWeighIn = ValueNotifier(0);
 
   /// Ask for the notification permission — deliberately *not* at init, and no longer
   /// on the app's first frame either.
@@ -348,15 +385,23 @@ class Notifications {
   ///
   /// The OS schedule is a *projection* of the routines, never a thing mutated in place,
   /// so it can always be reconstructed from scratch. Cheap enough to run on any change.
+  ///
+  /// [weighIn] is the weigh-in reminder's plan (`domain/reminders.dart`): one-off times
+  /// for the week ahead. Quiet hours do not apply to it — its time is one the user
+  /// chose for exactly this, so dropping it for falling inside a window they set for
+  /// something else would be a silent contradiction. Pause-all does apply.
   static Future<void> syncAll(
     List<Routine> routines, {
     required String quietFrom,
     required String quietTo,
     required bool paused,
+    List<DateTime> weighIn = const [],
   }) async {
     if (!_ready) return;
     await cancelAll();
     if (paused) return;
+
+    await _scheduleWeighIn(weighIn);
 
     var slots = <_Slot>[];
     for (final r in routines) {
@@ -373,13 +418,16 @@ class Notifications {
       }
     }
 
-    if (Platform.isIOS && slots.length > _iosPendingLimit) {
+    // The weigh-in reminders take their share of iOS's cap first: seven of them, every
+    // day, matter more than the fiftieth routine slot.
+    final limit = _iosPendingLimit - weighIn.length;
+    if (Platform.isIOS && slots.length > limit) {
       // Soonest first, so what survives is what fires next. Truncating is not silent
       // here even though iOS would have done it silently: the count is exposed through
       // `droppedFromSchedule` for the UI to surface.
       slots.sort((a, b) => a.when.compareTo(b.when));
-      droppedFromSchedule = slots.length - _iosPendingLimit;
-      slots = slots.take(_iosPendingLimit).toList();
+      droppedFromSchedule = slots.length - limit;
+      slots = slots.take(limit).toList();
     } else {
       droppedFromSchedule = 0;
     }
@@ -433,6 +481,47 @@ class Notifications {
           ),
           payload: payload,
           matchDateTimeComponents: match,
+        );
+      }
+    }
+  }
+
+  static Future<void> _scheduleWeighIn(List<DateTime> times) async {
+    for (final t in times) {
+      final when = tz.TZDateTime(tz.local, t.year, t.month, t.day, t.hour, t.minute);
+      final id = ('weigh|${isoOf(t)}').hashCode & 0x7FFFFFFF;
+      // Plain wording, and nothing about streaks or "don't break the chain": §6 rule 4
+      // forbids rewarding weigh-in frequency — for some people that pattern does harm.
+      const title = 'Morning weigh-in';
+      const body = 'Before breakfast is best. TrueBurn reads the trend, so one heavy '
+          'morning is just one point.';
+      if (Platform.isAndroid) {
+        await _android.zonedSchedule(
+          id: id,
+          title: title,
+          body: body,
+          scheduledDate: when,
+          notificationDetails: const AndroidNotificationDetails(
+            weighChannelId,
+            'Weigh-in reminder',
+            importance: Importance.defaultImportance,
+            priority: Priority.defaultPriority,
+            playSound: false,
+          ),
+          payload: weighPayload,
+          scheduleMode: _androidMode,
+        );
+      } else if (Platform.isIOS) {
+        await _ios.zonedSchedule(
+          id: id,
+          title: title,
+          body: body,
+          scheduledDate: when,
+          notificationDetails: const DarwinNotificationDetails(
+            presentSound: false,
+            threadIdentifier: weighChannelId,
+          ),
+          payload: weighPayload,
         );
       }
     }

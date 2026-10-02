@@ -9,12 +9,14 @@ import '../domain/clock.dart';
 import '../domain/foods.dart';
 import '../domain/insights.dart';
 import '../sheets/history.dart';
+import '../sheets/meals.dart';
 import '../sheets/sheets.dart';
 import '../splash.dart';
 import '../store.dart';
 import '../theme.dart';
 import '../widgets/charts.dart';
 import '../widgets/energy_ring.dart';
+import '../widgets/entry_row.dart';
 import '../widgets/motion.dart';
 import '../widgets/primitives.dart';
 import 'setup.dart';
@@ -462,6 +464,80 @@ class _TodayScreenState extends State<TodayScreen> {
         if (mounted) setState(() {});
       });
 
+  /// The weigh-in is the input the whole measurement is built on, so the way to be
+  /// reminded of it lives on its own card — one tap, at a sensible morning time, with
+  /// the time changeable in Settings.
+  Widget _reminderRow(Palette c) {
+    if (s.weighMuted) {
+      // §7.1: a reminder that switches itself off says that it did.
+      return Container(
+        margin: const EdgeInsets.only(top: 14),
+        padding: const EdgeInsets.fromLTRB(13, 11, 6, 6),
+        decoration: BoxDecoration(color: c.sunken, borderRadius: BorderRadius.circular(12)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(
+            'The weigh-in reminder went quiet: a week passed without a weigh-in, so it '
+            'stopped asking rather than keep on.',
+            style: sans(c, size: 12.5, color: c.ink2),
+          ),
+          Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+            TextButton(
+              onPressed: () => setState(s.dismissWeighMuted),
+              child: Text('OK', style: sans(c, size: 13, color: c.ink3)),
+            ),
+            TextButton(
+              onPressed: _remindMe,
+              child: Text('Turn it back on',
+                  style: sans(c, size: 13, color: c.accent, weight: FontWeight.w600)),
+            ),
+          ]),
+        ]),
+      );
+    }
+    final at = s.weighAt;
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: at == null
+            ? _remindMe
+            : () => showSettingsSheet(context, s, focusWeighIn: true)
+                .then((_) => setState(() {})),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: Row(children: [
+            Icon(
+              at == null ? Icons.notifications_none_rounded : Icons.notifications_active_rounded,
+              size: 17,
+              color: c.accent,
+            ),
+            const SizedBox(width: 7),
+            Expanded(
+              child: Text(
+                at == null
+                    ? 'Remind me to weigh in each morning'
+                    : 'Reminder at ${ampm(at)} · skipped once you have weighed in',
+                style: sans(c,
+                    size: 12.5,
+                    color: at == null ? c.accent : c.ink3,
+                    weight: at == null ? FontWeight.w600 : null),
+              ),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  void _remindMe() {
+    final u = s.undoable(() => s.setWeighReminder('07:30'));
+    Haptics.success();
+    setState(() {});
+    showUndo(context, 'Weigh-in reminder on · 7:30 am', u.revert,
+        icon: Icons.notifications_active_rounded);
+    s.askForRemindersOnce();
+  }
+
   Widget _weightCard(Palette c, List<TrendPoint> trend, DailyReport report) {
     final kg = report.weight.trend;
     final logButton = Pill('Log', tone: c.accent, onTap: _logWeight);
@@ -514,6 +590,7 @@ class _TodayScreenState extends State<TodayScreen> {
             'it needs at least two points to draw one.',
             style: sans(c, size: 12.5, color: c.ink3),
           ),
+          _reminderRow(c),
         ]),
       );
     }
@@ -590,6 +667,7 @@ class _TodayScreenState extends State<TodayScreen> {
             (Range.year, 'Year'),
           ],
         ),
+        _reminderRow(c),
       ]),
     );
   }
@@ -635,28 +713,30 @@ class _TodayScreenState extends State<TodayScreen> {
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             for (final m in Meal.values)
               if (byMeal[m]! > 0) ...[
-                const SizedBox(height: 14),
-                Row(children: [
-                  Label(m.label),
-                  const SizedBox(width: 6),
-                  Text('${byMeal[m]}', style: mono(c, size: 10.5, color: c.ink3)),
-                ]),
-                const SizedBox(height: 2),
-                for (final e in todays.where((e) => e.meal == m))
-                  _EntryRow(
-                    key: ValueKey(e.id),
-                    entry: e,
-                    onTap: () => showEntrySheet(context, s, e).then((_) => setState(() {})),
-                    onDelete: () {
+                const SizedBox(height: 10),
+                Builder(builder: (context) {
+                  final mine = todays.where((e) => e.meal == m).toList();
+                  return MealSection(
+                    meal: m,
+                    entries: mine,
+                    // The breakfast you always have, kept in one tap from where you can
+                    // see it is the one you always have.
+                    onSave: () => showSaveMealSheet(context, s, mealItemsOf(mine),
+                        suggested: 'My ${m.label.toLowerCase()}'),
+                    onTapEntry: (e) =>
+                        showEntrySheet(context, s, e).then((_) => setState(() {})),
+                    onDeleteEntry: (e) {
                       final u = s.undoable(() => s.removeEntry(e.id));
                       showUndo(context, 'Removed ${e.name}', u.revert,
                           icon: Icons.delete_outline_rounded);
                     },
-                  ),
+                  );
+                }),
               ],
             if (todays.isNotEmpty) ...[
               const SizedBox(height: 8),
-              Text('Swipe an item away to remove it, or tap it to change how much.',
+              Text('Swipe an item away to remove it, tap it to change how much, or keep a '
+                  'meal you have often with the bookmark.',
                   style: sans(c, size: 11.5, color: c.ink3)),
             ],
           ]),
@@ -774,65 +854,6 @@ class _TodayScreenState extends State<TodayScreen> {
           ]),
         ),
       ]),
-    );
-  }
-}
-
-/// One food on Today: swipe it away to remove it, tap it to change how much.
-class _EntryRow extends StatelessWidget {
-  final Entry entry;
-  final VoidCallback onTap;
-  final VoidCallback onDelete;
-  const _EntryRow(
-      {super.key, required this.entry, required this.onTap, required this.onDelete});
-
-  @override
-  Widget build(BuildContext context) {
-    final c = AppTheme.of(context);
-    final e = entry;
-    final qty = e.qty % 1 == 0 ? e.qty.toInt().toString() : e.qty.toStringAsFixed(1);
-    return Dismissible(
-      key: ValueKey('dismiss-${e.id}'),
-      direction: DismissDirection.endToStart,
-      onDismissed: (_) => onDelete(),
-      background: Container(
-        alignment: Alignment.centerRight,
-        padding: const EdgeInsets.only(right: 16),
-        decoration: BoxDecoration(
-          color: c.warnSoft,
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Row(mainAxisSize: MainAxisSize.min, children: [
-          Text('Remove', style: sans(c, size: 12.5, color: c.warn, weight: FontWeight.w600)),
-          const SizedBox(width: 6),
-          Icon(Icons.delete_outline_rounded, size: 19, color: c.warn),
-        ]),
-      ),
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(12),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 2),
-            child: Row(children: [
-              Expanded(
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(e.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 14, color: c.ink)),
-                  Text('$qty × ${e.unit}', style: sans(c, size: 11.5, color: c.ink3)),
-                ]),
-              ),
-              Text('${e.kcal}', style: mono(c, size: 13, color: c.ink2)),
-              const SizedBox(width: 4),
-              Icon(Icons.chevron_right_rounded,
-                  size: 18, color: c.ink3.withValues(alpha: 0.6)),
-            ]),
-          ),
-        ),
-      ),
     );
   }
 }

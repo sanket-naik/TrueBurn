@@ -251,7 +251,7 @@ class _RoutinesScreenState extends State<RoutinesScreen> {
         // fresh install with no routines at all — "reminders may arrive late" about
         // reminders that did not exist, and, before the ask moved to the first
         // routine, "reminders are switched off" at someone who had never been asked.
-        if (active.isNotEmpty) _permissionNotice(),
+        if (active.isNotEmpty || s.weighAt != null) _permissionNotice(),
 
         Row(
           children: [

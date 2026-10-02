@@ -71,7 +71,7 @@ testable.
 
 ```bash
 flutter analyze          # clean
-flutter test             # 79 tests (filmstrip scenarios are skipped by default)
+flutter test             # 107 tests (filmstrip scenarios are skipped by default)
 dart run tool/sim.dart   # the port's proof, below
 dart run tool/bench.dart # engine cost per frame
 flutter build apk --debug
@@ -147,6 +147,14 @@ plausible-looking one.
   weigh-in, a guided five-step setup that ends on the target it produced, every food on
   Today listed and removable (swipe, or tap to change the amount), one-tap water, Undo
   for every log, an animated tour, and the notification ask moved to the first routine
+- **1.2.0** — a **daily weigh-in reminder** (below, under Notifications); **filling in
+  past days** from History (every meal of a past day listed with a +, its entries
+  editable, its weigh-in loggable — food and weight could only ever be logged for
+  today, so a forgotten dinner was a permanent hole in the log); and **saved meals and
+  recipes** (`domain/meals.dart`): a meal is several foods kept from a meal's own
+  heading and logged again as its items; a recipe is a dish built from ingredients and
+  portions, logged as one food per portion — the answer to §8 risk 2, home-cooked food.
+  The food picker also lets the meal be chosen rather than taken from the clock
 - Local persistence via `shared_preferences`; no account, nothing uploaded
 - Light / dark / auto, with auto genuinely following the OS
 - Day rollover on resume, so yesterday's ticks do not read as today's
@@ -299,9 +307,11 @@ but a skipped tour explained nothing, and either way the user had not asked for 
 
 Now (`Store.askForRemindersOnce`):
 
-- The OS prompt appears the moment a routine is first created — from a starter card or
-  the editor — which is when the answer obviously matters and a yes is likeliest. Users
-  who never create a routine are never asked, because nothing would ever notify them.
+- The OS prompt appears the moment something first needs it: a routine is created
+  (from a starter card or the editor) or the weigh-in reminder is switched on (at the
+  end of setup, on the Weight card, or in Settings). That is when the answer obviously
+  matters and a yes is likeliest. Users who never ask for a reminder are never asked,
+  because nothing would ever notify them.
 - Exact timing is **never** requested automatically. After notifications are allowed, the
   Routines screen says reminders may arrive up to an hour late and offers "Allow exact
   timing" behind a button; the system page opens only if that is pressed.
@@ -441,7 +451,8 @@ Four things had to be right, and three of them fail silently:
    the core function is 'alarm clock' or 'calendar', offers no other answer, and a
    reminder app is neither. It now declares `SCHEDULE_EXACT_ALARM`, which Android 14+
    withholds until the user grants it on a system settings page — so exactness is a
-   runtime fact, requested next to the notification prompt, with an inexact fallback so
+   runtime fact, offered behind an "Allow exact timing" button (never opened
+   automatically since 1.1.0, see Permission timing), with an inexact fallback so
    scheduling can never throw `exact_alarms_not_permitted`.
 
    Two consequences fall out of that, both verified on an emulator running Android 15:
@@ -485,6 +496,36 @@ min / Skip, tapping Done with the app backgrounded queues the tick from the back
 isolate, and reopening applies it to the routine *and* to the water total on Today
 (§7.4). `run-as` does not work against a release build, so seeding state for this test
 needs root.
+
+### The weigh-in reminder (1.2.0)
+
+§7.1's weight nudge: once a day at a time the user sets, **suppressed if they have
+already weighed in**. The weigh-in is the input the whole measurement is built on, and
+before this nothing reminded anyone of it unless they built a custom routine by hand.
+
+- **One-off notifications for the week ahead, not a daily repeat.** A repeating
+  notification fires whether or not today has a weigh-in, so it cannot be suppressed.
+  `domain/reminders.dart` plans the next seven mornings, leaving today out once today is
+  logged; the plan is rebuilt on launch, on a new day, and when today's weight is
+  saved. A week and no further is deliberate: someone who stops opening the app gets
+  seven reminders and then silence.
+- **It switches itself off after a week of being ignored** — switched on for seven days
+  with no weigh-in — and the Weight card says it did (§7.1's auto-mute).
+- **Its own channel** (`weigh_in`), so it can be silenced in Android's settings without
+  silencing the routines the user built. Quiet hours do not apply to it — its time is
+  one the user chose for exactly this. Pause-all does.
+- **Tapping it opens the weigh-in**, not just the app. From cold that arrives as launch
+  details rather than a callback, so `Notifications.init` reads them and the Shell acts.
+- It takes its seven slots out of iOS's 64 before routines are fitted.
+- No streak language anywhere in it: §6 rule 4 forbids rewarding weigh-in frequency.
+
+Verified on the emulator (Android 15, release build): the alarm registered at exactly
+the chosen minute (`window=0`); it posted on the `weigh_in` channel with the app's
+process killed beforehand (`am kill`, not `force-stop` — see above); tapping it opened
+straight into the weigh-in sheet; saving that weigh-in rescheduled the week to start
+tomorrow; and with today logged, a time later today still started tomorrow. Exact
+alarms were granted for that test with `appops`; without the grant Android may deliver
+it up to an hour late, which Settings now says beside the reminder, with the button.
 
 ## UI notes
 

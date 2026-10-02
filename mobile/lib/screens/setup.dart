@@ -19,6 +19,7 @@ library;
 import 'package:flutter/material.dart';
 
 import '../core/types.dart';
+import '../domain/clock.dart';
 import '../store.dart';
 import '../theme.dart';
 import '../widgets/motion.dart';
@@ -59,6 +60,12 @@ enum _Step { height, born, body, activity, goal, reveal }
 
 class _SetupState extends State<_Setup> {
   late Profile _p = widget.s.profile;
+
+  /// The morning weigh-in reminder, offered at the end — on by default and plainly
+  /// switchable. The weigh-in is the input everything here is built on, and the
+  /// end of setup is when the reason for it has just been shown.
+  bool _remind = true;
+  late String _weighAt = widget.s.weighAt ?? '07:30';
   _Step _step = _Step.height;
   bool _forward = true;
 
@@ -79,8 +86,25 @@ class _SetupState extends State<_Setup> {
     // setProfile is what marks the profile as the user's own (Store.profileSet), so
     // it happens once, here, with every answer in it.
     widget.s.setProfile(_p);
+    if (_remind) {
+      widget.s.setWeighReminder(_weighAt);
+    } else if (widget.s.weighAt != null) {
+      widget.s.setWeighReminder(null);
+    }
     Haptics.success();
     Navigator.pop(context);
+    // After the flow has gone, so the OS prompt lands on Today rather than over a
+    // screen that is leaving.
+    if (_remind) widget.s.askForRemindersOnce();
+  }
+
+  Future<void> _pickTime() async {
+    final m = minsOf(_weighAt);
+    final t = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay(hour: m ~/ 60, minute: m % 60),
+    );
+    if (t != null) setState(() => _weighAt = clockOf(t.hour * 60 + t.minute));
   }
 
   @override
@@ -381,6 +405,32 @@ class _SetupState extends State<_Setup> {
                   "formula's.",
                   style: sans(c, size: 13.5, color: c.ink2).copyWith(height: 1.5),
                 ),
+              ]),
+            ),
+            const SizedBox(height: 12),
+            Panel(
+              padding: const EdgeInsets.fromLTRB(16, 10, 8, 10),
+              child: Row(children: [
+                Icon(Icons.notifications_active_outlined, color: c.accent, size: 22),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text('Remind me to weigh in', style: cardTitle(c)),
+                    InkWell(
+                      onTap: _remind ? _pickTime : null,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        child: Text(
+                          _remind
+                              ? 'Each morning at ${ampm(_weighAt)} · change'
+                              : 'No reminder — you can turn it on later',
+                          style: sans(c, size: 12.5, color: _remind ? c.accent : c.ink3),
+                        ),
+                      ),
+                    ),
+                  ]),
+                ),
+                Switch(value: _remind, onChanged: (v) => setState(() => _remind = v)),
               ]),
             ),
           ]),
