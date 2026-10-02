@@ -172,14 +172,22 @@ class _HistorySheetState extends State<_HistorySheet> {
           children: [
             Text(label.toUpperCase(), style: labelStyle(c)),
             const SizedBox(height: 4),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.baseline,
-              textBaseline: TextBaseline.alphabetic,
-              children: [
-                Num(value, size: 21, color: tint ?? c.ink),
-                const SizedBox(width: 3),
-                Text(unit, style: sans(c, size: 10.5, color: c.ink3)),
-              ],
+            // Scales down rather than overflowing. A third of a phone-width card is
+            // about 96px, and "−455 kcal" at 21px is 97 — the unit was being clipped
+            // on real screens, found when rendering the store screenshots.
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.baseline,
+                textBaseline: TextBaseline.alphabetic,
+                children: [
+                  Num(value, size: 21, color: tint ?? c.ink),
+                  const SizedBox(width: 3),
+                  Text(unit, style: sans(c, size: 10.5, color: c.ink3)),
+                ],
+              ),
             ),
           ],
         ),
@@ -298,16 +306,24 @@ class _DayRow extends StatelessWidget {
                 Icon(Icons.chevron_right, size: 18, color: c.accent),
               ]
               else ...[
+                // Scales down rather than overflowing: a day with food, water, a
+                // weigh-in AND reminder ticks is four figures, and on a 360-wide phone
+                // they ran 16px past the row. Found rendering the store screenshots.
                 Expanded(
-                  child: Row(
-                    children: [
-                      if (d.kcal != null) _chip(c, '${d.kcal}', 'kcal'),
-                      if (d.waterMl != null)
-                        _chip(c, (d.waterMl! / 1000).toStringAsFixed(1), 'L'),
-                      if (d.weightKg != null)
-                        _chip(c, d.weightKg!.toStringAsFixed(1), 'kg'),
-                      if (d.ticksDue > 0) _chip(c, '${d.ticksDone}/${d.ticksDue}', ''),
-                    ],
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (d.kcal != null) _chip(c, '${d.kcal}', 'kcal'),
+                        if (d.waterMl != null)
+                          _chip(c, (d.waterMl! / 1000).toStringAsFixed(1), 'L'),
+                        if (d.weightKg != null)
+                          _chip(c, d.weightKg!.toStringAsFixed(1), 'kg'),
+                        if (d.ticksDue > 0) _chip(c, '${d.ticksDone}/${d.ticksDue}', ''),
+                      ],
+                    ),
                   ),
                 ),
                 Icon(Icons.chevron_right, size: 18, color: c.ink3),
