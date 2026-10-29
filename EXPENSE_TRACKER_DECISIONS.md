@@ -1,4 +1,6 @@
-# Expense Tracker — Build Decisions (v1)
+# ExpenseBeacon — Build Decisions (v1)
+
+*ExpenseBeacon — Expense Tracker & Bills.* Android, offline-first, no account.
 
 Companion to `Offline_First_Expense_Tracker_PRD_UX_Guide.docx` (v1.0, 29 Oct 2026).
 The PRD is the requirements contract. **This document is the decisions layer the PRD
@@ -10,8 +12,9 @@ Where this disagrees with the PRD, this wins and the reason is stated. Everythin
 mentioned here is adopted from the PRD as written.
 
 > **This is a different product from TrueBurn.** It lives in this repo only because the
-> stack decision was made by reading TrueBurn's source. Move it to its own repo at
-> scaffold time.
+> stack decision was made by reading TrueBurn's source. The project itself is scaffolded
+> at `~/Documents/ExpenseBeacon`, and this document is mirrored there as `DECISIONS.md`.
+> That copy is the one that evolves; this one is the record of how the call was made.
 
 ---
 
@@ -35,7 +38,7 @@ Listed so nobody re-litigates it:
 
 | Decision | Reason |
 |---|---|
-| **Flutter**, Android first, iOS from the same codebase | The hard parts of this PRD are the parts TrueBurn already solved once: lock-screen notification actions, timezone-correct scheduling, isolate-safe background handlers, runtime exact-alarm permission, a non-Material design system, CustomPainter charts, headless motion tests. The second app in a stack is a fraction of the first. |
+| **Flutter**, **Android only** | The hard parts of this PRD are the parts TrueBurn already solved once: lock-screen notification actions, timezone-correct scheduling, isolate-safe background handlers, runtime exact-alarm permission, a non-Material design system, CustomPainter charts, headless motion tests. The second app in a stack is a fraction of the first. See the honesty note below — Android-only makes this a closer call than it was. |
 | **Drift (SQLite)** for persistence | See §2. This is the one deliberate break from TrueBurn and the most important decision in this document. |
 | **`in_app_purchase`** for billing | Official plugin, covers Play Billing and StoreKit one-time non-consumables with restore. |
 | **`flutter_local_notifications` + `timezone` + `flutter_timezone`** | Same three as TrueBurn, same versions, same lessons already paid for. See §5. |
@@ -51,11 +54,24 @@ is already TypeScript. Rejected because the shipped, Play-reviewed artifact is F
 and every notification/exact-alarm/isolate lesson in this repo is Flutter-specific.
 Switching back spends all of that to gain nothing this PRD asks for.
 
-**Native Kotlin + Compose** — the highest UX ceiling if this were Android-only. Room
-gives migrations natively and **Glance makes home-screen widgets a first-class Compose
-surface** instead of a Kotlin/RemoteViews chore. This is the better answer *if and only
-if* the app is Android-only forever and will never share code with TrueBurn. It is
-rejected on cross-platform grounds, not on quality grounds — and Glance is a real loss.
+**Native Kotlin + Compose** — and this is now a genuinely close call, so it is written
+down rather than waved through.
+
+The original argument for Flutter leaned partly on one codebase across two platforms.
+**Android-only removes half of that argument.** Room would give migrations natively, and
+**Glance makes home-screen widgets a first-class Compose surface** instead of a
+Kotlin/RemoteViews chore — which matters more here than usual, because §7 schedules the
+widget as a retention surface rather than a nice-to-have.
+
+Flutter still wins, on one remaining ground: everything in §5 is knowledge this studio
+has already paid for *in Flutter*. The isolate-safe notification queue, the 64-request
+ceiling, the exact-alarm runtime dance, the design-system approach, the headless motion
+tests — all of it transfers as working code and working judgement, and none of it
+transfers to Compose. Rebuilding that in a new stack costs more than Glance saves.
+
+**The cost is real and should be stated:** the widget will be Kotlin and RemoteViews,
+not Glance. If the widget turns out to be the product rather than a feature, this is the
+decision to revisit first.
 
 ### The honest cost of Flutter here
 
@@ -248,6 +264,42 @@ for core tracking" — argues for this. Bill reminders are core tracking.
 on a one-time ₹399 — and if sync ships, a recurring server bill behind a one-time price
 is a losing trade. Settle this before the paywall is built, not after.
 
+
+### 3.5 Many countries, one currency per ledger
+
+**PRD (Appendix A):** "One currency per ledger in MVP."
+
+**Change:** the app ships to many countries and resolves the user's currency from their
+device locale at first run, correctable in the budget step and in Settings. The
+single-currency-per-ledger rule is **kept**.
+
+**Reason.** These are two different features and only one of them is cheap:
+
+| | Cost | Status |
+|---|---|---|
+| Available in many countries, each user in their own currency | A lookup table and locale-aware formatting | **In.** Done in `core/currencies.dart`. |
+| One user holding INR and USD transactions together | A conversion policy, historical FX rates, a rule for which rate a six-month-old report uses, and a correct answer when a rate is revised | **Out**, exactly as the PRD argues. |
+
+So `Money` carries its currency and arithmetic across two different ones **throws**
+rather than converting at an invented rate. The failure is loud instead of possible.
+
+Three things this makes load-bearing:
+
+- **`decimals` is not always 2.** JPY and KRW have none; the Gulf dinars have three.
+  A `× 100` assumption anywhere in a money path is a visible bug on first launch in
+  those countries.
+- **No currency picker on first run.** The device already knows the country, and PRD §05
+  wants first-run setup as close to zero as possible. Show the resolved currency where
+  it is correctable, do not ask for it.
+- **A bare language tag cannot answer this.** `en` is spoken in India, the US, Nigeria
+  and Australia. Those fall back to USD and the user corrects it in one tap — a visible
+  default beats a confident guess.
+
+**The open edge:** a user who changes country mid-life. Changing the currency must not
+convert history (PRD §15 is explicit), but then old records read in the wrong symbol.
+The `currency` column is per row, so the data survives either way; the *reporting* rule
+for a mixed-currency ledger is still open — see §8.
+
 ---
 
 ## 4. What the PRD does not cover
@@ -255,7 +307,7 @@ is a losing trade. Settle this before the paywall is built, not after.
 | Gap | Decision |
 |---|---|
 | **Automatic local backup** | PRD has manual backup only, at P0. A local-only app with manual-only backup will lose somebody's two years of data. Keep 7 rolling daily snapshots in app-private storage, free, in addition to the manual export. Lands in Phase 1 (§7), not Phase 4 — before there is data to lose. |
-| **Indian number grouping** | PRD correctly says never hardcode ₹, but every example is ₹ and it never mentions lakh/crore grouping: ₹1,00,000, not ₹100,000. `NumberFormat.currency(locale: 'en_IN')`. Getting this wrong is a visible correctness bug on day one. |
+| **Locale-aware grouping** | PRD correctly says never hardcode ₹, but every example is ₹ and it never mentions that grouping itself varies: `en_IN` groups in lakhs (₹1,00,000, not ₹100,000), `en_US` in thousands, and much of Europe swaps the separator and the decimal mark. `intl` knows all of them; hand-rolled grouping is how an app ships looking foreign. See §3.5. |
 | **Backfill / batch entry** | People log on Sunday for the week. The PRD permits changing the date but does not design the flow. TrueBurn shipped exactly this in 1.2.0 — same lesson, same shape. |
 | **"You haven't logged today"** | Offline trackers die of lapsed logging. Gentle evening nudge on zero-entry days, own notification channel so it can be silenced without silencing bills, **off by default**. |
 | **Duplicate detection** | Same amount + same category within two minutes is a double-tap that beat the debounce. Soft flag on the row, never a block. |
@@ -271,7 +323,7 @@ about the platforms, and each one failed silently before it was understood.
 | Constraint | Consequence for this app |
 |---|---|
 | **Lock-screen handlers run in a separate isolate** with no access to app state | A "Mark paid" tap cannot mutate the ledger. It appends to a durable queue the app drains on launch and resume. Parsing and rewriting state from a background isolate races the foreground and loses writes. |
-| **iOS silently caps 64 pending local notifications** per app | No error, no callback, no log — it keeps the 64 soonest and drops the rest. A handful of recurring bills with early reminders will quietly lose their later ones. Collapse repeating schedules and schedule soonest-first under a ceiling with headroom. |
+| **iOS silently caps 64 pending local notifications** per app — *not live while Android-only* | Kept because the scheduler should be written against it from the start: collapse repeating schedules and schedule soonest-first under a ceiling with headroom. Retrofitting that after a few hundred users have twenty bills each is a migration, not a patch. Android has no equivalent cap. |
 | **`USE_EXACT_ALARM` is restricted to clock and calendar apps** and is rejected at review | `SCHEDULE_EXACT_ALARM` is revocable and not granted by default on Android 14+. Exactness is a runtime fact: ask every time, exact when permitted, **inexact when not, never an exception**. Already hit in commit `f2fe392`. |
 
 Also carried: iOS needs notification action categories registered up front, or the
@@ -283,7 +335,8 @@ buttons simply do not appear — silently, with no error.
 
 Adopted from PRD §14 with the storage-layer constraints from §2 above. Money is
 `int amount_minor` plus an ISO currency code, in a value type with no implicit
-arithmetic across currencies. One ledger currency for v1, per PRD Appendix A.
+arithmetic across currencies. One *active* currency per ledger, resolved from the device
+locale (§3.5); the column is per row so a country move does not corrupt history.
 
 ```
 transaction        id, type, amount_minor, currency, category_id,
@@ -337,7 +390,8 @@ PRD §19's phases are sound. Four changes:
 
 | Question | Note |
 |---|---|
-| Does this ship Android-only? | If yes, and it will never share code with TrueBurn, revisit §1: Compose + Room + Glance is the better answer, mainly for Glance. |
+| Mixed-currency ledger after a country move | A user who moves and switches currency keeps rows in the old one. Options: filter reports to the active currency, group totals by currency, or offer a one-time "restate my history" that is explicit and irreversible. Not urgent — it needs one user to hit it — but decide before Settings ships the currency switch. |
+| Which markets get store listings first? | Affects nothing in the code (§3.5 handles any of them) but decides which locales get a real formatting pass and screenshots. |
 | Period = calendar month, or user-chosen start day? | PRD Appendix A says calendar month for MVP and that is right. Make sure every aggregate goes through one shared period resolver so the flexible start day is a later change, not a rewrite. |
 | Is basic CSV export free? | PRD leaves this open. Recommendation: yes. It is the cheapest possible proof the privacy promise is real, and the PDF/report builder is the thing worth paying for. |
 | Refund as its own type, or a signed adjustment linked to a parent? | PRD prefers linked. Agreed — it is what makes "reduces net spending exactly once" checkable at the storage layer. |
