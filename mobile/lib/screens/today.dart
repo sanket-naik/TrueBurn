@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
+import '../core/dates.dart';
 import '../core/report.dart';
 import '../core/targets.dart';
 import '../core/tdee.dart';
@@ -202,6 +203,19 @@ class _TodayScreenState extends State<TodayScreen> {
     final trend = weightTrend(s.weighIns);
     final spanDays = trend.length >= 2 ? trend.last.day - trend.first.day : 0;
 
+    // A week without a weigh-in and the engine declines to say anything about today,
+    // rightly (see `trendAt`). The cards below would then draw that silence as figures
+    // — burn 0, weight 0.0 kg, "That 0 kcal" — so whoever came back after a break met
+    // an app that looked broken, with nothing on it saying what it needed.
+    if (report.weight.trend == null) {
+      return [
+        _returnCard(c, trend.last, report.date),
+        _weightCard(c, trend, report),
+        _foodCard(c, consumed, null),
+        _waterCard(c, report.water.targetMl ?? 2500),
+      ];
+    }
+
     return [
       _energyCard(c, tdee, target, consumed, spanDays),
       // Everything in the ring is computed from a height and an age the user has never
@@ -217,6 +231,36 @@ class _TodayScreenState extends State<TodayScreen> {
       _foodCard(c, consumed, target),
       _waterCard(c, report.water.targetMl ?? 2500),
     ];
+  }
+
+  /// Back after a gap. States what is missing and what brings it back, and says nothing
+  /// about the gap itself (§6 rule 4) beyond the date it needs to make sense.
+  Widget _returnCard(Palette c, TrendPoint last, String today) {
+    final ago = dayNumber(today) - last.day;
+    return Panel(
+      padding: const EdgeInsets.fromLTRB(20, 20, 20, 20),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Label('Welcome back', color: c.accent),
+        const SizedBox(height: 10),
+        Text('One weigh-in picks\nthis up again.',
+            style: TextStyle(
+                fontSize: 23,
+                fontWeight: FontWeight.w600,
+                color: c.ink,
+                height: 1.22,
+                letterSpacing: -0.5)),
+        const SizedBox(height: 12),
+        Text(
+          'Your last weigh-in was $ago days ago, which is too old to set today\u2019s '
+          'target from. Log one and your target returns straight away. Everything you '
+          'logged before is still here.',
+          style: sans(c, size: 13.5, color: c.ink2).copyWith(height: 1.45),
+        ),
+        const SizedBox(height: 16),
+        PrimaryButton('Log your weight',
+            icon: Icons.monitor_weight_outlined, onTap: _logWeight),
+      ]),
+    );
   }
 
   Widget _energyCard(Palette c, TdeeResult tdee, double? target, int consumed, int spanDays) {
@@ -383,8 +427,8 @@ class _TodayScreenState extends State<TodayScreen> {
   Widget _learningCard(Palette c, TdeeResult tdee, int spanDays) => Panel(
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
-            const Label('Measuring your burn'),
-            const Spacer(),
+            const Expanded(child: Label('Measuring your burn')),
+            const SizedBox(width: 8),
             Text.rich(TextSpan(children: [
               TextSpan(text: 'day ', style: sans(c, size: 12, color: c.ink3)),
               TextSpan(text: '$spanDays', style: mono(c, size: 12.5, color: c.ink)),
@@ -539,7 +583,10 @@ class _TodayScreenState extends State<TodayScreen> {
   }
 
   Widget _weightCard(Palette c, List<TrendPoint> trend, DailyReport report) {
-    final kg = report.weight.trend;
+    // With no figure for today, the last one there was — dated below, never passed off
+    // as current. It used to fall back to 0.0 kg.
+    final stale = report.weight.trend == null;
+    final kg = report.weight.trend ?? trend.lastOrNull?.trend;
     final logButton = Pill('Log', tone: c.accent, onTap: _logWeight);
 
     // One weigh-in cannot produce a trend, and an empty chart slot reads as a component
@@ -550,7 +597,10 @@ class _TodayScreenState extends State<TodayScreen> {
           CardHeader(
             icon: Icons.monitor_weight_outlined,
             title: 'Weight',
-            subtitle: Text('Trend from the second weigh-in',
+            subtitle: Text(
+                stale && trend.isNotEmpty
+                    ? 'As of ${dayLabel(trend.last.date)}'
+                    : 'Trend from the second weigh-in',
                 style: sans(c, size: 12, color: c.ink3)),
             trailing: logButton,
           ),
@@ -609,12 +659,24 @@ class _TodayScreenState extends State<TodayScreen> {
         CardHeader(
           icon: Icons.monitor_weight_outlined,
           title: 'Weight',
-          subtitle: Text('The trend, not the scale', style: sans(c, size: 12, color: c.ink3)),
+          subtitle: Text(
+              stale ? 'As of ${dayLabel(trend.last.date)}' : 'The trend, not the scale',
+              style: sans(c, size: 12, color: c.ink3)),
           trailing: logButton,
         ),
         const SizedBox(height: 16),
-        Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
+        // Side by side, or stacked when they do not fit: at large text on a narrow phone
+        // the change ran off the edge of the card.
+        SizedBox(
+          width: double.infinity,
+          child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 6,
+              children: [
           Row(
+              mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.baseline,
               textBaseline: TextBaseline.alphabetic,
               children: [
@@ -626,7 +688,6 @@ class _TodayScreenState extends State<TodayScreen> {
                 const SizedBox(width: 5),
                 Text('kg', style: sans(c, size: 14, color: c.ink3)),
               ]),
-          const Spacer(),
           AnimatedSwitcher(
             duration: motion(context, Dur.base),
             child: Container(
@@ -651,6 +712,7 @@ class _TodayScreenState extends State<TodayScreen> {
             ),
           ),
         ]),
+        ),
         const SizedBox(height: 2),
         Text('over ${spanDays == 1 ? '1 day' : '$spanDays days'}',
             style: sans(c, size: 12, color: c.ink3)),

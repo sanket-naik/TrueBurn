@@ -390,7 +390,17 @@ Widget _reminderArt(Palette c, Animation<double> t) => AnimatedBuilder(
 
 class TourScreen extends StatefulWidget {
   final VoidCallback onDone;
-  const TourScreen({super.key, required this.onDone});
+
+  /// What the two ways out are called. Replayed from Settings there is nothing to start
+  /// and nothing to skip, so it says Finish and Close instead.
+  final String doneLabel;
+  final String skipLabel;
+  const TourScreen({
+    super.key,
+    required this.onDone,
+    this.doneLabel = 'Start tracking',
+    this.skipLabel = 'Skip',
+  });
 
   @override
   State<TourScreen> createState() => _TourScreenState();
@@ -464,7 +474,7 @@ class _TourScreenState extends State<TourScreen> with TickerProviderStateMixin {
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                   ),
                   child: Text(
-                    'Skip',
+                    widget.skipLabel,
                     style: sans(c, size: 13.5, color: c.ink2, weight: FontWeight.w600),
                   ),
                 ),
@@ -505,7 +515,7 @@ class _TourScreenState extends State<TourScreen> with TickerProviderStateMixin {
                     ],
                   ),
                   const SizedBox(height: 20),
-                  PrimaryButton(_isLast ? 'Start tracking' : 'Next', onTap: _next),
+                  PrimaryButton(_isLast ? widget.doneLabel : 'Next', onTap: _next),
                 ],
               ),
             ),
@@ -564,7 +574,13 @@ class _Page extends StatelessWidget {
                       ),
                     );
                   },
-                  child: Center(child: page.art(c, t)),
+                  // The picture keeps its size when the phone's text is enlarged. Its
+                  // words repeat what the body says — and the body does grow — while the
+                  // block it sits in cannot, so enlarged it spilled out of the bottom.
+                  child: MediaQuery.withClampedTextScaling(
+                    maxScaleFactor: 1,
+                    child: Center(child: page.art(c, t)),
+                  ),
                 ),
               ),
               const SizedBox(height: 30),

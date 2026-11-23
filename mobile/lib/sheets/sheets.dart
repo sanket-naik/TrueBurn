@@ -9,15 +9,18 @@ import '../core/types.dart';
 import '../core/weight_trend.dart';
 import '../domain/clock.dart';
 import '../domain/foods.dart';
+import '../domain/help.dart';
 import '../domain/insights.dart';
 import '../domain/meals.dart';
 import '../domain/routine.dart';
+import '../links.dart';
 import '../notifications.dart';
 import '../store.dart';
 import '../theme.dart';
 import '../widgets/motion.dart';
 import '../widgets/primitives.dart';
 import '../widgets/ruler.dart';
+import 'help.dart';
 import 'meals.dart';
 
 const _pad = EdgeInsets.fromLTRB(18, 12, 18, 24);
@@ -1489,6 +1492,7 @@ class _SettingsSheetState extends State<_SettingsSheet> {
   final _quietKey = GlobalKey();
   final _aboutKey = GlobalKey();
   final _weighKey = GlobalKey();
+  final _helpKey = GlobalKey();
 
   /// Briefly ringed after an arrival that scrolled here.
   ///
@@ -1508,23 +1512,40 @@ class _SettingsSheetState extends State<_SettingsSheet> {
     if (!widget.focusQuietHours && !widget.focusAbout && !widget.focusWeighIn) return;
     // After the first frame, so the section exists and the sheet's own scroll view is
     // attached. Guarded on mounted because the sheet can be dismissed before it runs.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final ctx = target.currentContext;
-      if (!mounted || ctx == null) return;
-      Scrollable.ensureVisible(
-        ctx,
-        duration: const Duration(milliseconds: 320),
-        curve: Curves.easeOut,
-        alignment: 0.1,
-      ).then((_) {
-        // Not immediately. The post-frame callback runs on the sheet's *first* frame,
-        // while it is still sliding up — starting the highlight there spends most of it
-        // behind the entry animation, and the user watches it end rather than begin.
-        Future.delayed(const Duration(milliseconds: 420), () {
-          if (mounted) setState(() => _flash = true);
-        });
-      });
+    //
+    // The ring waits: the callback runs on the sheet's *first* frame, while it is still
+    // sliding up — starting the highlight there spends most of it behind the entry
+    // animation, and the user watches it end rather than begin.
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => _reveal(target, settle: const Duration(milliseconds: 420)),
+    );
+  }
+
+  /// Scroll to a section and ring it.
+  void _reveal(GlobalKey target, {Duration settle = Duration.zero}) {
+    final ctx = target.currentContext;
+    if (!mounted || ctx == null) return;
+    Scrollable.ensureVisible(
+      ctx,
+      duration: motion(context, const Duration(milliseconds: 320)),
+      curve: Curves.easeOut,
+      alignment: 0.1,
+    ).then((_) async {
+      if (settle > Duration.zero) await Future<void>.delayed(settle);
+      if (mounted) setState(() => _flash = true);
     });
+  }
+
+  /// Set once the Help shortcut is used, so the ring lands on help rather than on
+  /// whichever section the sheet was opened at.
+  bool _toHelp = false;
+
+  void _goToHelp() {
+    setState(() {
+      _toHelp = true;
+      _flash = false;
+    });
+    _reveal(_helpKey);
   }
 
   /// The highlight itself: full strength on arrival, gone by two seconds.
@@ -1619,6 +1640,84 @@ class _SettingsSheetState extends State<_SettingsSheet> {
     setState(() => widget.s.setWeighReminder(clockOf(t.hour * 60 + t.minute)));
   }
 
+  /// What to say when a hand-off had nowhere to go. Inline, because a snackbar lands on
+  /// the screen under this sheet, where it would be covered.
+  String? _linkProblem;
+
+  Future<void> _handOff(Future<bool> Function() open, String ifNot) async {
+    final ok = await open();
+    if (mounted) setState(() => _linkProblem = ok ? null : ifNot);
+  }
+
+  /// Last but for Your data, which holds the one thing here that cannot be undone and
+  /// so stays furthest from the finger.
+  Widget _helpGroup(Palette c) => Panel(
+    key: _helpKey,
+    padding: const EdgeInsets.fromLTRB(18, 14, 18, 6),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Label('Help and feedback'),
+        const SizedBox(height: 4),
+        _linkRow(c, Icons.help_outline_rounded, 'Common questions',
+            () => showHelpSheet(context)),
+        _linkRow(c, Icons.play_circle_outline_rounded, 'See the tour again',
+            () => replayTour(context)),
+        if (Links.available) ...[
+          _linkRow(
+            c,
+            Icons.mail_outline_rounded,
+            'Send feedback',
+            () => _handOff(Links.sendFeedback,
+                'No email app opened. You can write to $feedbackEmail.'),
+          ),
+          _linkRow(
+            c,
+            Icons.star_outline_rounded,
+            'Rate on Google Play',
+            () => _handOff(
+                Links.openStore, 'Google Play did not open on this phone.'),
+          ),
+          _linkRow(
+            c,
+            Icons.share_outlined,
+            'Share TrueBurn',
+            () => _handOff(Links.share, 'Sharing did not open on this phone.'),
+          ),
+        ],
+        if (_linkProblem case final problem?)
+          Padding(
+            padding: const EdgeInsets.only(top: 4, bottom: 10),
+            child: Notice(problem, tone: 'warn'),
+          ),
+      ],
+    ),
+  );
+
+  Widget _linkRow(Palette c, IconData icon, String label, VoidCallback onTap) => Semantics(
+    button: true,
+    child: GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 48),
+        child: Row(
+          children: [
+            Icon(icon, size: 20, color: c.ink2),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                label,
+                style: sans(c, size: 14.5, color: c.ink, weight: FontWeight.w500),
+              ),
+            ),
+            Icon(Icons.chevron_right_rounded, size: 20, color: c.ink3),
+          ],
+        ),
+      ),
+    ),
+  );
+
   Future<void> _confirmErase() async {
     final ok = await showDialog<bool>(
       context: context,
@@ -1668,7 +1767,14 @@ class _SettingsSheetState extends State<_SettingsSheet> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Settings', style: _title(c)),
+          // Help lives near the end of the sheet, after the settings people came to
+          // change — so this is the way to it that needs no scrolling.
+          Row(
+            children: [
+              Expanded(child: Text('Settings', style: _title(c))),
+              Pill('Help', semanticLabel: 'Go to help and feedback', onTap: _goToHelp),
+            ],
+          ),
           const SizedBox(height: 14),
           _group(
             c,
@@ -1690,7 +1796,7 @@ class _SettingsSheetState extends State<_SettingsSheet> {
           const SizedBox(height: 12),
 
           _highlight(
-              active: widget.focusAbout,
+              active: !_toHelp && widget.focusAbout,
               child: _group(
             c,
             'About you',
@@ -1806,6 +1912,13 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                   'Your target appears once you log a weight — the whole calculation '
                   'starts from it.',
                 )
+              // The same zero by another road: a week without a weigh-in also leaves
+              // the report empty, and this read "estimated expenditure 0" again.
+              else if (report.weight.trend == null)
+                const Notice(
+                  'Your target comes back with your next weigh-in. The last one is more '
+                  'than a week old, so TrueBurn does not lean on it.',
+                )
               else ...[
                 Notice(
                   'Your daily target is ${t.kcal?.round() ?? '—'} kcal — '
@@ -1865,7 +1978,7 @@ class _SettingsSheetState extends State<_SettingsSheet> {
           const SizedBox(height: 12),
 
           _highlight(
-              active: widget.focusWeighIn,
+              active: !_toHelp && widget.focusWeighIn,
               child: _group(
             c,
             'Weigh-in reminder',
@@ -1935,7 +2048,7 @@ class _SettingsSheetState extends State<_SettingsSheet> {
           const SizedBox(height: 12),
 
           _highlight(
-              active: widget.focusQuietHours,
+              active: !_toHelp && widget.focusQuietHours,
               child: _group(
             c,
             'Quiet hours',
@@ -1955,6 +2068,9 @@ class _SettingsSheetState extends State<_SettingsSheet> {
             ],
             key: _quietKey,
           )),
+          const SizedBox(height: 12),
+
+          _highlight(active: _toHelp, child: _helpGroup(c)),
           const SizedBox(height: 12),
 
           _group(

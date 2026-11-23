@@ -71,7 +71,7 @@ testable.
 
 ```bash
 flutter analyze          # clean
-flutter test             # 107 tests (filmstrip scenarios are skipped by default)
+flutter test             # 115 tests (filmstrip scenarios are skipped by default)
 dart run tool/sim.dart   # the port's proof, below
 dart run tool/bench.dart # engine cost per frame
 flutter build apk --debug

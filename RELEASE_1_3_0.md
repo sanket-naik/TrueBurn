@@ -1,0 +1,70 @@
+# TrueBurn 1.3.0 (14): release text
+
+Nothing here has been published. The bundle is
+`mobile/build/app/outputs/bundle/release/app-release.aab`.
+
+## Release notes (closed testing, under 500 characters)
+
+```
+<en-US>
+New in 1.3.0:
+• Send feedback straight from Settings
+• Answers to common questions, and the tour whenever you want it again
+• Rate and Share, in Settings
+• Coming back after a break: Today now asks for one weigh-in instead of showing zeros
+• Fixes for large text on small phones
+</en-US>
+```
+
+## Where each change came from
+
+| Change | Source |
+|---|---|
+| Send feedback | Testers Community report, additional recommendations |
+| Common questions | Testers Community report, additional recommendations |
+| See the tour again | Report item 1. It said there is no walkthrough; there is one, shown once. It can now be replayed |
+| Rate, Share | Report items 3 and 4 |
+| Welcome back screen | Found while testing 1.3.0, not reported by a tester |
+| Large-text fixes (tour picture, weight card, measuring card) | Found while testing 1.3.0, not reported by a tester |
+
+Only the first four rows may be described to Google as tester feedback.
+
+## Store listing (report item 2)
+
+**App name** (30 of 30)
+
+> TrueBurn: TDEE Calorie Tracker
+
+**Short description** (75 of 80)
+
+> Calorie counter that measures your real TDEE from your food and weight log.
+
+**Full description:** keep the current text, with two changes.
+
+1. Put this above the first paragraph, so the search terms come first:
+
+> TrueBurn is a calorie counter and weight tracker that measures your TDEE (the calories
+> you actually burn each day) from your own food and weight log.
+
+2. Correct the section IT TELLS YOU WHEN IT IS GUESSING. It says there is nothing to
+   measure for about three weeks. The engine starts blending after a 12-day span and is
+   fully measured at about four weeks:
+
+> For about the first two weeks there is not enough to measure, so TrueBurn uses the
+> formula, and labels it "Estimated" so you know. As your weigh-ins accumulate it blends
+> in the real measurement, then takes over completely at around four weeks of near-daily
+> logging and switches the label to "Measured". You always know which number you are
+> looking at.
+
+Also keep "no barcode scanning": it stops people installing for a feature that is not
+there.
+
+## Before uploading
+
+- Feedback goes to `funnudge.games@gmail.com`, the address on the privacy page. The
+  closed-test track lists `1100sanket@gmail.com`. Watch both.
+- The link in Share shows "not found" to anyone outside the test until production.
+- On a test install, Rate opens the Play page where testers leave **private** feedback.
+  Ask for it: Play's Testing feedback page is empty.
+- `See the tour again` and `Common questions` need no network and no permission. 1.3.0
+  adds no permission and no plugin.
