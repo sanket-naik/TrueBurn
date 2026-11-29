@@ -10,6 +10,7 @@ library;
 import 'package:flutter/material.dart';
 
 import 'theme.dart';
+import 'widgets/motion.dart';
 
 /// The logo: scattered weigh-ins with one calm line through them.
 ///
@@ -147,7 +148,25 @@ class _SplashScreenState extends State<SplashScreen> {
           alignment: Alignment.center,
           children: [
             // Exactly where the launch screen left it — nothing below is allowed to
-            // move it.
+            // move it. It does not move: a glow kindles BEHIND it as the words arrive,
+            // so the mark stays pixel-identical to the launch screen at the handoff and
+            // still comes alive a beat later.
+            AnimatedOpacity(
+              opacity: _showText ? 1 : 0,
+              duration: motion(context, const Duration(milliseconds: 900)),
+              curve: Ease.enter,
+              child: Container(
+                width: mark * 2.1,
+                height: mark * 2.1,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: RadialGradient(colors: [
+                    c.accentHi.withValues(alpha: c.dark ? 0.20 : 0.16),
+                    c.accentHi.withValues(alpha: 0),
+                  ]),
+                ),
+              ),
+            ),
             const LogoMark(size: mark),
             Positioned(
               top: 0,

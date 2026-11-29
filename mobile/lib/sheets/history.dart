@@ -12,7 +12,10 @@ import '../domain/foods.dart';
 import '../domain/history.dart';
 import '../store.dart';
 import '../theme.dart';
+import '../widgets/entry_row.dart';
 import '../widgets/primitives.dart';
+import 'meals.dart';
+import 'sheets.dart';
 
 const _pad = EdgeInsets.fromLTRB(18, 12, 18, 24);
 
@@ -98,11 +101,15 @@ class _HistorySheetState extends State<_HistorySheet> {
     );
   }
 
+  /// Refreshed on the way back: the day may have been filled in, and the averages and
+  /// the row above it were computed before it was.
   void _openDay(DaySummary d) => showAppSheet(
     context,
-    (ctx) => _DaySheet(widget.s, d),
+    (ctx) => _DaySheet(widget.s, d.date),
     footer: (ctx) => PrimaryButton('Done', onTap: () => Navigator.pop(ctx)),
-  );
+  ).then((_) {
+    if (mounted) setState(() {});
+  });
 
   Widget _summaryPanel(Palette c, RangeSummary sum) {
     String kcal(double? v) => v == null ? '—' : v.round().toString();
@@ -165,14 +172,22 @@ class _HistorySheetState extends State<_HistorySheet> {
           children: [
             Text(label.toUpperCase(), style: labelStyle(c)),
             const SizedBox(height: 4),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.baseline,
-              textBaseline: TextBaseline.alphabetic,
-              children: [
-                Num(value, size: 21, color: tint ?? c.ink),
-                const SizedBox(width: 3),
-                Text(unit, style: sans(c, size: 10.5, color: c.ink3)),
-              ],
+            // Scales down rather than overflowing. A third of a phone-width card is
+            // about 96px, and "−455 kcal" at 21px is 97 — the unit was being clipped
+            // on real screens, found when rendering the store screenshots.
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.baseline,
+                textBaseline: TextBaseline.alphabetic,
+                children: [
+                  Num(value, size: 21, color: tint ?? c.ink),
+                  const SizedBox(width: 3),
+                  Text(unit, style: sans(c, size: 10.5, color: c.ink3)),
+                ],
+              ),
             ),
           ],
         ),
@@ -258,7 +273,9 @@ class _DayRow extends StatelessWidget {
     return Material(
       color: Colors.transparent,
       child: InkWell(
-        onTap: empty ? null : onTap,
+        // Empty days open too: an empty day is exactly the one most likely to need
+        // filling in.
+        onTap: onTap,
         borderRadius: BorderRadius.circular(12),
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -281,21 +298,32 @@ class _DayRow extends StatelessWidget {
                   ),
                 ),
               ),
-              if (empty)
+              if (empty) ...[
                 Expanded(
                   child: Text('nothing logged', style: sans(c, size: 12, color: c.ink3)),
-                )
+                ),
+                Text('Fill in', style: sans(c, size: 12, color: c.accent, weight: FontWeight.w600)),
+                Icon(Icons.chevron_right, size: 18, color: c.accent),
+              ]
               else ...[
+                // Scales down rather than overflowing: a day with food, water, a
+                // weigh-in AND reminder ticks is four figures, and on a 360-wide phone
+                // they ran 16px past the row. Found rendering the store screenshots.
                 Expanded(
-                  child: Row(
-                    children: [
-                      if (d.kcal != null) _chip(c, '${d.kcal}', 'kcal'),
-                      if (d.waterMl != null)
-                        _chip(c, (d.waterMl! / 1000).toStringAsFixed(1), 'L'),
-                      if (d.weightKg != null)
-                        _chip(c, d.weightKg!.toStringAsFixed(1), 'kg'),
-                      if (d.ticksDue > 0) _chip(c, '${d.ticksDone}/${d.ticksDue}', ''),
-                    ],
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (d.kcal != null) _chip(c, '${d.kcal}', 'kcal'),
+                        if (d.waterMl != null)
+                          _chip(c, (d.waterMl! / 1000).toStringAsFixed(1), 'L'),
+                        if (d.weightKg != null)
+                          _chip(c, d.weightKg!.toStringAsFixed(1), 'kg'),
+                        if (d.ticksDue > 0) _chip(c, '${d.ticksDone}/${d.ticksDue}', ''),
+                      ],
+                    ),
                   ),
                 ),
                 Icon(Icons.chevron_right, size: 18, color: c.ink3),
@@ -324,19 +352,30 @@ class _DayRow extends StatelessWidget {
   );
 }
 
-/// One day, deliberately short: it answers "what did that day look like" and stops.
+/// One day: what it looked like, and — new in 1.2 — the place to fill in what it is
+/// missing. Food and the weigh-in could only ever be logged for today, so a forgotten
+/// dinner was a permanent hole in the log, and holes are the one thing the measurement
+/// cannot absorb (§8 risk 1). Every meal is listed here, logged or not, with a + on it.
+///
+/// It reads the store live rather than the summary it was opened with: the day changes
+/// under it as things are added.
 class _DaySheet extends StatelessWidget {
   final Store s;
-  final DaySummary d;
-  const _DaySheet(this.s, this.d);
+  final String date;
+  const _DaySheet(this.s, this.date);
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: s,
+        builder: (context, _) => _build(context, s.daySummary(date)),
+      );
+
+  Widget _build(BuildContext context, DaySummary d) {
     final c = AppTheme.of(context);
-    final meals = <Meal, List<Entry>>{};
-    for (final e in s.entries.where((e) => e.date == d.date)) {
-      meals.putIfAbsent(e.meal, () => []).add(e);
-    }
+    final today = d.date == isoOf(DateTime.now());
+    final meals = <Meal, List<Entry>>{
+      for (final m in Meal.values) m: s.entries.where((e) => e.date == d.date && e.meal == m).toList(),
+    };
 
     return Padding(
       padding: _pad,
@@ -345,9 +384,17 @@ class _DaySheet extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            _dayLabel(d.date),
+            today ? 'Today' : _dayLabel(d.date),
             style: TextStyle(fontSize: 23, fontWeight: FontWeight.w600, color: c.ink),
           ),
+          if (!today) ...[
+            const SizedBox(height: 4),
+            Text(
+              'Anything filled in here counts — the measurement reads every day, '
+              'not just today.',
+              style: sans(c, size: 12, color: c.ink3),
+            ),
+          ],
           const SizedBox(height: 14),
 
           Panel(
@@ -377,52 +424,55 @@ class _DaySheet extends StatelessWidget {
               ],
             ),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
 
-          if (meals.isNotEmpty) ...[
-            const Label('What you ate'),
-            const SizedBox(height: 8),
-            for (final m in Meal.values)
-              if (meals[m] != null) ...[
-                Panel(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Text(m.label.toUpperCase(), style: labelStyle(c)),
-                          const Spacer(),
-                          Num(
-                            '${meals[m]!.fold(0, (a, e) => a + e.kcal)} kcal',
-                            size: 12,
-                            color: c.ink3,
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      for (final e in meals[m]!)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 3),
-                          child: Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  e.name,
-                                  style: sans(c, size: 13, color: c.ink2),
-                                ),
-                              ),
-                              Num('${e.kcal}', size: 12.5, color: c.ink3),
-                            ],
-                          ),
-                        ),
-                    ],
+          // The weigh-in, with the way to add or change it.
+          Panel(
+            padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
+            child: Row(children: [
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('WEIGHED', style: labelStyle(c)),
+                  const SizedBox(height: 3),
+                  Text(
+                    d.weightKg == null
+                        ? 'no weigh-in'
+                        : '${d.weightKg!.toStringAsFixed(1)} kg'
+                            '${d.trendKg == null ? '' : '  ·  trend ${d.trendKg!.toStringAsFixed(1)}'}',
+                    style: sans(c, size: 13.5, color: d.weightKg == null ? c.ink3 : c.ink),
                   ),
-                ),
+                ]),
+              ),
+              Pill(d.weightKg == null ? 'Log' : 'Change',
+                  tone: c.accent,
+                  onTap: () => showWeighSheet(context, s, date: today ? null : d.date)),
+            ]),
+          ),
+          const SizedBox(height: 12),
+
+          Panel(
+            padding: const EdgeInsets.fromLTRB(16, 8, 8, 10),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              for (final m in Meal.values) ...[
                 const SizedBox(height: 6),
+                MealSection(
+                  meal: m,
+                  entries: meals[m]!,
+                  onAdd: () => showFoodSheet(context, s, d.kcal ?? 0, null,
+                      date: today ? null : d.date, meal: m),
+                  onSave: () => showSaveMealSheet(context, s, mealItemsOf(meals[m]!),
+                      suggested: 'My ${m.label.toLowerCase()}'),
+                  onTapEntry: (e) => showEntrySheet(context, s, e),
+                  onDeleteEntry: (e) {
+                    final u = s.undoable(() => s.removeEntry(e.id));
+                    showUndo(context, 'Removed ${e.name}', u.revert,
+                        icon: Icons.delete_outline_rounded);
+                  },
+                ),
               ],
-            const SizedBox(height: 12),
-          ],
+            ]),
+          ),
+          const SizedBox(height: 14),
           Row(
             children: [
               Expanded(
@@ -439,27 +489,6 @@ class _DaySheet extends StatelessWidget {
                   c,
                   'Reminders',
                   d.ticksDue == 0 ? 'none due' : '${d.ticksDone} of ${d.ticksDue} ticked',
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: _line(
-                  c,
-                  'Weighed',
-                  d.weightKg == null
-                      ? 'no weigh-in'
-                      : '${d.weightKg!.toStringAsFixed(1)} kg',
-                ),
-              ),
-              Expanded(
-                child: _line(
-                  c,
-                  'Trend',
-                  d.trendKg == null ? '—' : '${d.trendKg!.toStringAsFixed(2)} kg',
                 ),
               ),
             ],

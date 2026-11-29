@@ -19,6 +19,8 @@ import 'domain/history.dart';
 import 'domain/insights.dart';
 import 'domain/clock.dart';
 import 'domain/foods.dart';
+import 'domain/meals.dart';
+import 'domain/reminders.dart';
 import 'domain/routine.dart';
 import 'domain/sync.dart';
 import 'notifications.dart';
@@ -81,6 +83,25 @@ class Store extends ChangeNotifier {
   List<String> recents = [];
   List<Food> customFoods = [];
 
+  /// Most recently saved first. See domain/meals.dart for why meals and recipes are two
+  /// things rather than one.
+  List<SavedMeal> savedMeals = [];
+
+  /// Each recipe also lives in [customFoods] as its per-serving [Food], which is what
+  /// gets logged; this keeps the ingredients so the recipe can be opened and changed.
+  List<Recipe> recipes = [];
+
+  /// The daily weigh-in reminder's time ('HH:MM'), or null when it is off.
+  String? weighAt;
+
+  /// The day the reminder was last switched on — the start of the week it gets before
+  /// [shouldMuteWeighIn] can decide it is being ignored.
+  String weighOnSince = '';
+
+  /// Set when the reminder switched itself off, so Today can say so once. §7.1: a
+  /// channel that mutes itself must tell the user it did.
+  bool weighMuted = false;
+
   String waterDate = '';
   int manualWaterMl = 0;
 
@@ -100,6 +121,17 @@ class Store extends ChangeNotifier {
   bool tourSeen = false;
 
   ThemeChoice theme = ThemeChoice.auto;
+
+  /// Whether the OS notification prompt has been shown.
+  ///
+  /// It used to be asked on the first frame of the app — then, straight after, the user
+  /// was thrown into Android's "Alarms & reminders" settings page, all before the app
+  /// had done anything for them. Now it is asked when it is *needed*: the first time a
+  /// routine is created. Until then a refusal is not a refusal, just a question nobody
+  /// has asked, and the Routines screen must not shout "reminders are switched off" at
+  /// someone who was never given the choice.
+  bool notifAsked = false;
+
   String quietFrom = '22:00';
   String quietTo = '07:00';
 
@@ -148,6 +180,13 @@ class Store extends ChangeNotifier {
   /// so ~10ms for a month, paid once when the sheet opens rather than per build. It is
   /// the same `dailyReport` the Today screen uses, asked about a different date, which
   /// is the whole reason the engine takes `asOfDate` instead of reading a clock.
+  /// One day's summary, fresh — for the day sheet, which changes the day it shows.
+  DaySummary daySummary(String date, [DateTime? now]) {
+    final d = now ?? DateTime.now();
+    final back = dayNumber(isoOf(d)) - dayNumber(date);
+    return history(back + 1, d).rows.firstWhere((r) => r.date == date);
+  }
+
   ({List<DaySummary> rows, RangeSummary summary}) history(int days, [DateTime? now]) {
     final d = now ?? DateTime.now();
     final today = isoOf(d);
@@ -221,7 +260,17 @@ class Store extends ChangeNotifier {
   /// turned out to be both expensive and structurally incapable of detecting anything.
   LogDrift drift([DateTime? now]) => detectDrift(report(now).energy.tdee);
 
-  DailyReport _compute(String today, int year) {
+  /// Today's report as it would read under [p] — for a setup screen to show the
+  /// target a choice produces before the choice is committed. Not cached: it is asked
+  /// once per change of a draft, and the engine costs well under a millisecond.
+  DailyReport previewWith(Profile p) {
+    final now = DateTime.now();
+    return _computeFor(p, isoOf(now), now.year);
+  }
+
+  DailyReport _compute(String today, int year) => _computeFor(profile, today, year);
+
+  DailyReport _computeFor(Profile profile, String today, int year) {
     return dailyReport(
       profile,
       LogBook(
@@ -270,12 +319,19 @@ class Store extends ChangeNotifier {
   }
 
   /// The OS schedule is a projection of the routines — rebuilt, never patched.
-  Future<void> syncNotifications() => Notifications.syncAll(
-        routines,
-        quietFrom: quietFrom,
-        quietTo: quietTo,
-        paused: paused,
-      );
+  Future<void> syncNotifications() {
+    final now = DateTime.now();
+    final at = weighAt;
+    return Notifications.syncAll(
+      routines,
+      quietFrom: quietFrom,
+      quietTo: quietTo,
+      paused: paused,
+      weighIn: at == null
+          ? const []
+          : weighInPlan(now, at, loggedToday: weighIns.any((w) => w.date == isoOf(now))),
+    );
+  }
 
   void _set(void Function() mutate) {
     mutate();
@@ -317,11 +373,17 @@ class Store extends ChangeNotifier {
         'routines': routines.map((r) => r.toJson()).toList(),
         'recents': recents,
         'customFoods': customFoods.map((f) => f.toJson()).toList(),
+        'savedMeals': savedMeals.map((m) => m.toJson()).toList(),
+        'recipes': recipes.map((r) => r.toJson()).toList(),
+        'weighAt': weighAt,
+        'weighOnSince': weighOnSince,
+        'weighMuted': weighMuted,
         'waterDate': waterDate,
         'manualWaterMl': manualWaterMl,
         'waterLog': waterLog,
         'tourSeen': tourSeen,
         'theme': theme.name,
+        'notifAsked': notifAsked,
         'quietFrom': quietFrom,
         'quietTo': quietTo,
       };
@@ -358,6 +420,16 @@ class Store extends ChangeNotifier {
     customFoods = (j['customFoods'] as List)
         .map((f) => Food.fromJson(f as Map<String, dynamic>))
         .toList();
+    // All absent in states written before 1.2.0: no meals, no recipes, reminder off.
+    savedMeals = ((j['savedMeals'] as List?) ?? const [])
+        .map((m) => SavedMeal.fromJson(m as Map<String, dynamic>))
+        .toList();
+    recipes = ((j['recipes'] as List?) ?? const [])
+        .map((r) => Recipe.fromJson(r as Map<String, dynamic>))
+        .toList();
+    weighAt = j['weighAt'] as String?;
+    weighOnSince = j['weighOnSince'] as String? ?? '';
+    weighMuted = j['weighMuted'] as bool? ?? false;
     waterDate = j['waterDate'] as String? ?? '';
     manualWaterMl = j['manualWaterMl'] as int? ?? 0;
     waterLog = (j['waterLog'] as Map?)?.map((k, v) => MapEntry(k as String, v as int)) ??
@@ -368,12 +440,18 @@ class Store extends ChangeNotifier {
         orElse: () => ThemeChoice.auto);
     quietFrom = j['quietFrom'] as String? ?? '22:00';
     quietTo = j['quietTo'] as String? ?? '07:00';
+    // Absent in states written by 1.0.x, which asked on the first frame of every new
+    // install — so anyone upgrading has been asked already.
+    notifAsked = j['notifAsked'] as bool? ?? true;
   }
 
   /// Roll `done` into `doneYesterday` and reset the day's water when the date changes.
   void rolloverDay() {
     final today = isoOf(DateTime.now());
+    _checkWeighMute(today);
     if (waterDate == today && routines.every((r) => r.lastRollover == today)) return;
+    // A new day moves the weigh-in reminder's week-ahead window along with it.
+    if (hydrated) unawaited(syncNotifications());
     final yesterday = fromDayNumber(dayNumber(today) - 1);
     _set(() {
       routines = routines.map((r) => rollover(r, today, yesterday)).toList();
@@ -386,6 +464,58 @@ class Store extends ChangeNotifier {
       }
     });
   }
+
+  // ------------------------------------------------------------- undo
+
+  /// Run [action] and return a way to take it back exactly.
+  ///
+  /// By snapshot, not by inverse: adding water can tick due water reminders as a side
+  /// effect, logging food can satisfy a meal routine, and a hand-written inverse of each
+  /// would have to know all of that and would drift the day someone changed a rule. A
+  /// snapshot of the state before is right by construction.
+  ///
+  /// It is only honoured while nothing else has changed since. Restoring a snapshot
+  /// after a later edit would silently undo that edit too, so a stale Undo does nothing
+  /// — and the UI replaces the Undo bar on every new action, so the one on screen is
+  /// always the live one.
+  Undo undoable(void Function() action) {
+    final before = jsonDecode(jsonEncode(_encode())) as Map<String, dynamic>;
+    action();
+    return Undo._(this, before, _version);
+  }
+
+  bool _restore(Map<String, dynamic> before, int version) {
+    if (_version != version) return false;
+    final routinesBefore = jsonEncode(routines.map((r) => r.toJson()).toList());
+    _set(() => _decode(before));
+    // Ticks feed the OS schedule (a reminder already done is not re-fired), so a
+    // restore that changed them has to rebuild it — but only then.
+    if (hydrated && jsonEncode(routines.map((r) => r.toJson()).toList()) != routinesBefore) {
+      unawaited(syncNotifications());
+    }
+    return true;
+  }
+
+  // ------------------------------------------------------------- entries
+
+  /// Take a logged food back out. There was no way to do this at all: a mis-tap in the
+  /// food list was permanent, and every wrong entry fed straight into the burn
+  /// measurement for as long as the data existed.
+  void removeEntry(String id) =>
+      _set(() => entries = entries.where((e) => e.id != id).toList());
+
+  /// Change how much of something was eaten. The kcal scales with the quantity at the
+  /// entry's own per-unit rate, so an edited entry can never disagree with how it was
+  /// first logged.
+  void updateEntryQty(String id, double qty) => _set(() {
+        entries = [
+          for (final e in entries)
+            if (e.id == id && e.qty > 0)
+              Entry(e.id, e.date, e.name, e.unit, qty, (e.kcal / e.qty * qty).round(), e.meal)
+            else
+              e,
+        ];
+      });
 
   // ------------------------------------------------------------- water
 
@@ -401,26 +531,113 @@ class Store extends ChangeNotifier {
 
   // ------------------------------------------------------------- food
 
-  void addEntry(Food f, double qty) {
+  /// Log [qty] of [f] — today by default, or on [date] to fill in a day that was
+  /// missed. A forgotten dinner used to be a permanent hole in the log, and holes are
+  /// the one thing the measurement cannot absorb (§8 risk 1).
+  ///
+  /// [meal] defaults to the meal of the current hour. A past day has no "current hour",
+  /// so the caller names the meal; and only TODAY's food can satisfy a meal reminder —
+  /// a routine's ticks are about now, not about what was eaten last Tuesday.
+  void addEntry(Food f, double qty, {String? date, Meal? meal}) {
     final now = DateTime.now();
     final nowMin = minutesOfDay(now);
+    final today = isoOf(now);
+    final day = date ?? today;
     _set(() {
       entries = [
         ...entries,
         Entry(
           '${now.microsecondsSinceEpoch}',
-          isoOf(now),
+          day,
           f.n,
           f.u,
           qty,
           (f.k * qty).round(),
-          mealFor(nowMin),
+          meal ?? mealFor(nowMin),
         ),
       ];
       recents = [f.n, ...recents.where((n) => n != f.n)].take(6).toList();
-      routines = satisfyFood(routines, nowMin, dowOf(now), paused);
+      if (day == today) routines = satisfyFood(routines, nowMin, dowOf(now), paused);
     });
   }
+
+  // ------------------------------------------------------------- saved meals
+
+  /// Save [items] as a meal called [name]. Saving again under the same name (any case)
+  /// replaces it — that is how a saved meal is changed: log it, adjust, save again.
+  void saveMeal(String name, List<MealItem> items) {
+    final n = name.trim();
+    if (n.isEmpty || items.isEmpty) return;
+    _set(() {
+      savedMeals = [
+        SavedMeal('${DateTime.now().microsecondsSinceEpoch}', n, items),
+        ...savedMeals.where((m) => m.name.toLowerCase() != n.toLowerCase()),
+      ];
+    });
+  }
+
+  void deleteSavedMeal(String id) =>
+      _set(() => savedMeals = savedMeals.where((m) => m.id != id).toList());
+
+  /// Every item of [m] as its own entry, in one mutation — one Undo takes the whole
+  /// meal back out.
+  void logSavedMeal(SavedMeal m, {String? date, Meal? meal}) {
+    final now = DateTime.now();
+    final nowMin = minutesOfDay(now);
+    final today = isoOf(now);
+    final day = date ?? today;
+    final stamp = now.microsecondsSinceEpoch;
+    _set(() {
+      entries = [
+        ...entries,
+        for (var i = 0; i < m.items.length; i++)
+          Entry('${stamp + i}', day, m.items[i].name, m.items[i].unit, m.items[i].qty,
+              m.items[i].kcal, meal ?? mealFor(nowMin)),
+      ];
+      for (final it in m.items) {
+        recents = [it.name, ...recents.where((n) => n != it.name)].take(6).toList();
+      }
+      if (day == today) routines = satisfyFood(routines, nowMin, dowOf(now), paused);
+    });
+  }
+
+  // ------------------------------------------------------------- recipes
+
+  /// The recipe behind a food in the list, if it is one.
+  Recipe? recipeFor(String foodName) {
+    for (final r in recipes) {
+      if (r.name == foodName) return r;
+    }
+    return null;
+  }
+
+  /// Create or update a recipe, and the food that logs it. A rename replaces the old
+  /// food rather than leaving it behind. Entries already logged keep the kcal they
+  /// were logged at — changing a recipe today does not rewrite last week.
+  void saveRecipe(Recipe r) {
+    final old = recipes.where((x) => x.id == r.id).map((x) => x.name).toSet();
+    _set(() {
+      recipes = [r, ...recipes.where((x) => x.id != r.id)];
+      customFoods = [
+        r.food,
+        ...customFoods.where((f) => f.n != r.name && !old.contains(f.n)),
+      ];
+    });
+  }
+
+  void deleteRecipe(String id) {
+    final names = recipes.where((r) => r.id == id).map((r) => r.name).toSet();
+    _set(() {
+      recipes = recipes.where((r) => r.id != id).toList();
+      customFoods = customFoods.where((f) => !names.contains(f.n)).toList();
+    });
+  }
+
+  /// Take a custom food out of the list. Logged entries of it stay as they were.
+  void deleteCustomFood(String name) => _set(() {
+        customFoods = customFoods.where((f) => f.n != name).toList();
+        recipes = recipes.where((r) => r.name != name).toList();
+      });
 
   /// Log every item of a past meal again, in one go.
   ///
@@ -454,10 +671,13 @@ class Store extends ChangeNotifier {
     });
   }
 
-  void addCustomFood(String name, int kcal) {
+  /// Save a food of the user's own and log one serving of it. Saving a name that
+  /// already exists replaces it rather than adding a second, identical-looking row
+  /// that would split its history in two.
+  void addCustomFood(String name, int kcal, {String? date, Meal? meal}) {
     final f = Food(name.trim(), '1 serving', kcal);
-    _set(() => customFoods = [f, ...customFoods]);
-    addEntry(f, 1);
+    _set(() => customFoods = [f, ...customFoods.where((x) => x.n != f.n)]);
+    addEntry(f, 1, date: date, meal: meal);
   }
 
   void copyYesterday() {
@@ -479,12 +699,48 @@ class Store extends ChangeNotifier {
   // ------------------------------------------------------------- weight
 
   /// One raw weigh-in per day; logging again replaces it rather than double-counting.
-  void logWeight(double kg) {
-    final date = isoOf(DateTime.now());
+  /// [date] fills in a past day; the trend is recomputed from the whole series, so a
+  /// late entry lands where it belongs rather than at the end.
+  void logWeight(double kg, {String? date}) {
+    final today = isoOf(DateTime.now());
+    final day = date ?? today;
     _set(() {
-      weighIns = [...weighIns.where((w) => w.date != date), WeighIn(date, kg)]
+      weighIns = [...weighIns.where((w) => w.date != day), WeighIn(day, kg)]
         ..sort((a, b) => a.date.compareTo(b.date));
     });
+    // Today's weigh-in is what stands today's reminder down.
+    if (day == today && weighAt != null && hydrated) unawaited(syncNotifications());
+  }
+
+  void removeWeighIn(String date) {
+    _set(() => weighIns = weighIns.where((w) => w.date != date).toList());
+    if (weighAt != null && hydrated) unawaited(syncNotifications());
+  }
+
+  // ------------------------------------------------------------- weigh-in reminder
+
+  /// Switch the daily weigh-in reminder on at [at] ('HH:MM'), or off with null.
+  void setWeighReminder(String? at) {
+    _set(() {
+      if (at != null && weighAt == null) weighOnSince = isoOf(DateTime.now());
+      weighAt = at;
+      weighMuted = false;
+    });
+    if (hydrated) unawaited(syncNotifications());
+  }
+
+  /// The user has read the "it switched itself off" note.
+  void dismissWeighMuted() => _set(() => weighMuted = false);
+
+  void _checkWeighMute(String today) {
+    if (weighAt == null) return;
+    final last = weighIns.isEmpty ? null : weighIns.last.date;
+    if (!shouldMuteWeighIn(lastWeighIn: last, onSince: weighOnSince, today: today)) return;
+    _set(() {
+      weighAt = null;
+      weighMuted = true;
+    });
+    if (hydrated) unawaited(syncNotifications());
   }
 
   // ------------------------------------------------------------- routines
@@ -561,6 +817,10 @@ class Store extends ChangeNotifier {
       routines = [];
       recents = [];
       customFoods = [];
+      savedMeals = [];
+      recipes = [];
+      weighAt = null;
+      weighMuted = false;
       waterLog = {};
       waterDate = isoOf(DateTime.now());
       manualWaterMl = 0;
@@ -570,6 +830,26 @@ class Store extends ChangeNotifier {
     // armed would have the app pinging about data it has forgotten.
     await syncNotifications();
   }
+
+  /// Ask the OS for notifications — once, the first time a routine exists to need
+  /// them. See [notifAsked] for why it is not asked at launch any more.
+  ///
+  /// Marked AFTER the answer, not before. While the OS prompt is up nothing has been
+  /// refused yet, and the Routines screen keys "reminders are switched off" on this
+  /// flag — set early, that warning flashed behind the very prompt asking the question.
+  Future<void> askForRemindersOnce() async {
+    if (notifAsked || _asking) return;
+    _asking = true;
+    try {
+      await Notifications.requestNotifications();
+    } finally {
+      _asking = false;
+      _set(() => notifAsked = true);
+    }
+  }
+
+  /// A prompt is on screen. Session-only: it guards a double tap, nothing more.
+  bool _asking = false;
 
   void setTheme(ThemeChoice t) => _set(() => theme = t);
   void markTourSeen() => _set(() => tourSeen = true);
@@ -583,4 +863,19 @@ class Store extends ChangeNotifier {
         quietFrom = from;
         quietTo = to;
       });
+}
+
+/// A taken-back-able action. See [Store.undoable].
+class Undo {
+  final Store _s;
+  final Map<String, dynamic> _before;
+  final int _version;
+  Undo._(this._s, this._before, this._version);
+
+  /// Whether nothing has happened since, so reverting is still exact.
+  bool get live => _s._version == _version;
+
+  /// Put the state back. False — and nothing changed — if something else has been
+  /// done since.
+  bool revert() => _s._restore(_before, _version);
 }

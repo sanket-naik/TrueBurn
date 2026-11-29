@@ -1,6 +1,9 @@
 package com.funnudge.trueburn
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -28,15 +31,64 @@ class MainActivity : FlutterActivity() {
                         if (intent.resolveActivity(packageManager) == null) {
                             startActivity(
                                 Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-                                    .setData(android.net.Uri.fromParts("package", packageName, null))
+                                    .setData(Uri.fromParts("package", packageName, null))
                             )
                         } else {
                             startActivity(intent)
                         }
                         result.success(true)
                     }
+                    // Feedback, rating and sharing. Launched and caught rather than checked
+                    // with resolveActivity first: since Android 11 that answers null for
+                    // apps not declared in <queries>, so it would refuse a mail app that
+                    // is sitting right there.
+                    "sendEmail" -> {
+                        // mailto with everything in the URI: ACTION_SENDTO is the form
+                        // only mail apps answer, and not all of them read the extras.
+                        val uri = Uri.parse(
+                            "mailto:" + Uri.encode(call.argument<String>("to"), "@") +
+                                "?subject=" + Uri.encode(call.argument<String>("subject")) +
+                                "&body=" + Uri.encode(call.argument<String>("body"))
+                        )
+                        result.success(launch(Intent(Intent.ACTION_SENDTO, uri)))
+                    }
+                    "openStore" -> {
+                        // The Play app where it exists, the web page where it does not.
+                        // On a test build this is also where testers leave private
+                        // feedback.
+                        val inPlay = Intent(
+                            Intent.ACTION_VIEW, Uri.parse("market://details?id=$packageName")
+                        ).setPackage("com.android.vending")
+                        val onWeb = Intent(
+                            Intent.ACTION_VIEW, Uri.parse(call.argument<String>("web"))
+                        )
+                        result.success(launch(inPlay) || launch(onWeb))
+                    }
+                    "shareText" -> {
+                        val send = Intent(Intent.ACTION_SEND)
+                            .setType("text/plain")
+                            .putExtra(Intent.EXTRA_TEXT, call.argument<String>("text"))
+                        result.success(launch(Intent.createChooser(send, null)))
+                    }
+                    "appInfo" -> {
+                        val version = packageManager.getPackageInfo(packageName, 0).versionName
+                        result.success(
+                            mapOf(
+                                "version" to (version ?: ""),
+                                "device" to "${Build.MANUFACTURER} ${Build.MODEL}",
+                                "os" to "Android ${Build.VERSION.RELEASE}",
+                            )
+                        )
+                    }
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun launch(intent: Intent): Boolean = try {
+        startActivity(intent)
+        true
+    } catch (e: ActivityNotFoundException) {
+        false
     }
 }

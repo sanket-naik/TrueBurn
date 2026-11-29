@@ -5,12 +5,14 @@ library;
 
 import 'dart:async';
 import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/weight_trend.dart';
 import '../domain/foods.dart';
 import '../domain/clock.dart';
+import 'motion.dart';
 import 'primitives.dart';
 import '../theme.dart';
 
@@ -40,13 +42,17 @@ class _WaterWaveState extends State<WaterWave> with TickerProviderStateMixin {
   double _target = 0;
   Timer? _idle;
 
-  late final AnimationController _level = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 700),
-  )..addListener(() {
-      setState(() =>
-          _shown = _from + (_target - _from) * Curves.easeOut.transform(_level.value));
-    });
+  late final AnimationController _level =
+      AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 700),
+      )..addListener(() {
+        setState(
+          () => _shown =
+              _from +
+              (_target - _from) * Curves.easeOut.transform(_level.value),
+        );
+      });
 
   bool _started = false;
 
@@ -124,8 +130,12 @@ class _WaterWaveState extends State<WaterWave> with TickerProviderStateMixin {
 class _WavePainter extends CustomPainter {
   final double pct, phase;
   final Color fill, bg;
-  const _WavePainter(
-      {required this.pct, required this.phase, required this.fill, required this.bg});
+  const _WavePainter({
+    required this.pct,
+    required this.phase,
+    required this.fill,
+    required this.bg,
+  });
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -143,8 +153,11 @@ class _WavePainter extends CustomPainter {
     void wave(double amp, double off, double opacity) {
       final p = Path()..moveTo(0, size.height);
       for (double x = 0; x <= size.width; x += 4) {
-        final y = level +
-            math.sin((x / math.max(1, size.width)) * math.pi * 2.2 + phase + off) *
+        final y =
+            level +
+            math.sin(
+                  (x / math.max(1, size.width)) * math.pi * 2.2 + phase + off,
+                ) *
                 amp *
                 swell;
         p.lineTo(x, y);
@@ -206,16 +219,50 @@ class TrendChart extends StatefulWidget {
     super.key,
     required this.points,
     required this.days,
-    this.height = 92,
+    this.height = 120,
   });
 
   @override
   State<TrendChart> createState() => _TrendChartState();
 }
 
-class _TrendChartState extends State<TrendChart> {
+class _TrendChartState extends State<TrendChart>
+    with SingleTickerProviderStateMixin {
   /// Index into the visible slice that the finger is on, or null when untouched.
   int? _touched;
+
+  /// The line drawing itself in, left to right, on arrival and on each change of
+  /// range. The chart is the product's thesis — a calm line through noisy weigh-ins —
+  /// and watching the line find its way through the dots says that better than
+  /// presenting it finished.
+  late final AnimationController _draw = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1000),
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_draw.status == AnimationStatus.dismissed) {
+      _draw.duration = motion(context, const Duration(milliseconds: 1000));
+      _draw.forward();
+    }
+  }
+
+  @override
+  void didUpdateWidget(TrendChart old) {
+    super.didUpdateWidget(old);
+    if (old.days != widget.days) {
+      _draw.duration = motion(context, const Duration(milliseconds: 700));
+      _draw.forward(from: 0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _draw.dispose();
+    super.dispose();
+  }
 
   List<TrendPoint> get _slice => widget.points.length > widget.days
       ? widget.points.sublist(widget.points.length - widget.days)
@@ -263,17 +310,21 @@ class _TrendChartState extends State<TrendChart> {
               clipBehavior: Clip.none,
               children: [
                 RepaintBoundary(
-                  child: CustomPaint(
-                    size: Size(w, widget.height),
-                    painter: _TrendPainter(
-                      slice: slice,
-                      showDots: widget.days <= 90,
-                      dotR: widget.days <= 30 ? 1.9 : 1.2,
-                      line: c.line,
-                      dot: c.ink3,
-                      accent: c.accent,
-                      touched: i,
-                      ink: c.ink,
+                  child: AnimatedBuilder(
+                    animation: _draw,
+                    builder: (context, _) => CustomPaint(
+                      size: Size(w, widget.height),
+                      painter: _TrendPainter(
+                        progress: Ease.enter.transform(_draw.value),
+                        slice: slice,
+                        showDots: widget.days <= 90,
+                        dotR: widget.days <= 30 ? 1.9 : 1.2,
+                        line: c.line,
+                        dot: c.ink3,
+                        accent: c.accent,
+                        touched: i,
+                        ink: c.ink,
+                      ),
                     ),
                   ),
                 ),
@@ -283,8 +334,10 @@ class _TrendChartState extends State<TrendChart> {
                     slice[i],
                     _chartX(i, slice.length, w),
                     w,
-                    _ChartScale.of(slice, widget.days <= 90)
-                        .y(slice[i].trend, widget.height),
+                    _ChartScale.of(
+                      slice,
+                      widget.days <= 90,
+                    ).y(slice[i].trend, widget.height),
                   ),
               ],
             ),
@@ -307,7 +360,9 @@ class _TrendChartState extends State<TrendChart> {
     final below = pointY < widget.height / 2;
     // Kept inside the chart: near either edge it would otherwise hang off, and a
     // readout you cannot read is worse than none.
-    final left = (x - cardW / 2).clamp(0.0, math.max(0.0, w - cardW)).toDouble();
+    final left = (x - cardW / 2)
+        .clamp(0.0, math.max(0.0, w - cardW))
+        .toDouble();
     final d = DateTime.parse(p.date);
     const months = [
       'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
@@ -336,9 +391,11 @@ class _TrendChartState extends State<TrendChart> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('${dowShort[d.weekday % 7]} ${d.day} ${months[d.month - 1]}'
-                .toUpperCase(),
-                style: labelStyle(c)),
+            Text(
+              '${dowShort[d.weekday % 7]} ${d.day} ${months[d.month - 1]}'
+                  .toUpperCase(),
+              style: labelStyle(c),
+            ),
             const SizedBox(height: 3),
             Row(
               crossAxisAlignment: CrossAxisAlignment.baseline,
@@ -350,8 +407,10 @@ class _TrendChartState extends State<TrendChart> {
                 const Spacer(),
                 // The trend is what the app actually acts on, so it is worth showing
                 // beside the number the scale gave.
-                Text('trend ${p.trend.toStringAsFixed(1)}',
-                    style: sans(c, size: 10, color: c.accent)),
+                Text(
+                  'trend ${p.trend.toStringAsFixed(1)}',
+                  style: sans(c, size: 10, color: c.accent),
+                ),
               ],
             ),
           ],
@@ -362,6 +421,8 @@ class _TrendChartState extends State<TrendChart> {
 }
 
 class _TrendPainter extends CustomPainter {
+  /// How much of the line has drawn in, 0..1.
+  final double progress;
   final List<TrendPoint> slice;
   final bool showDots;
   final double dotR;
@@ -371,6 +432,7 @@ class _TrendPainter extends CustomPainter {
   final int? touched;
 
   const _TrendPainter({
+    required this.progress,
     required this.slice,
     required this.showDots,
     required this.dotR,
@@ -395,26 +457,58 @@ class _TrendPainter extends CustomPainter {
       canvas.drawLine(Offset(0, gy), Offset(size.width, gy), grid);
     }
 
+    final n = slice.length;
+    // Where the drawing has got to, in x — everything right of it is still to come.
+    final reach = _chartPad + progress * (size.width - _chartPad * 2);
+
     if (showDots) {
-      final dp = Paint()..color = dot.withValues(alpha: 0.42);
-      for (var i = 0; i < slice.length; i++) {
-        canvas.drawCircle(Offset(x(i), y(slice[i].raw)), dotR, dp);
+      // Each weigh-in appears as the line passes it, so the scatter and the trend
+      // arrive together rather than the dots waiting for a line to be drawn on them.
+      for (var i = 0; i < n; i++) {
+        final px = x(i);
+        final k = ((reach - px) / 24).clamp(0.0, 1.0);
+        if (k <= 0) continue;
+        canvas.drawCircle(
+          Offset(px, y(slice[i].raw)),
+          dotR * (0.4 + 0.6 * k),
+          Paint()..color = dot.withValues(alpha: 0.42 * k),
+        );
       }
     }
 
     final path = Path();
-    for (var i = 0; i < slice.length; i++) {
+    for (var i = 0; i < n; i++) {
       final o = Offset(x(i), y(slice[i].trend));
       i == 0 ? path.moveTo(o.dx, o.dy) : path.lineTo(o.dx, o.dy);
     }
+
+    // A soft wash under the line, so the shape of the trend reads as a mass and not
+    // only as a stroke. Clipped to how far the line has drawn.
+    canvas.save();
+    canvas.clipRect(Rect.fromLTRB(0, 0, reach + 1, size.height));
+    final area = Path.from(path)
+      ..lineTo(x(n - 1), size.height)
+      ..lineTo(x(0), size.height)
+      ..close();
     canvas.drawPath(
-        path,
-        Paint()
-          ..color = accent
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 2
-          ..strokeJoin = StrokeJoin.round
-          ..strokeCap = StrokeCap.round);
+      area,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [accent.withValues(alpha: 0.16), accent.withValues(alpha: 0)],
+        ).createShader(Offset.zero & size),
+    );
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = accent
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.2
+        ..strokeJoin = StrokeJoin.round
+        ..strokeCap = StrokeCap.round,
+    );
+    canvas.restore();
 
     // Crosshair, drawn after the line so it reads on top of it but before the end
     // marker, which should stay the brightest thing on the chart.
@@ -429,29 +523,51 @@ class _TrendPainter extends CustomPainter {
           ..strokeWidth = 1.2,
       );
       final tp = Offset(tx, y(slice[t].trend));
-      canvas.drawCircle(tp, 5.5, Paint()..color = accent.withValues(alpha: 0.18));
+      canvas.drawCircle(
+        tp,
+        5.5,
+        Paint()..color = accent.withValues(alpha: 0.18),
+      );
       canvas.drawCircle(tp, 3.2, Paint()..color = accent);
       if (showDots) {
         // The raw weigh-in for that day, brought up out of the faint scatter.
         canvas.drawCircle(
-            Offset(tx, y(slice[t].raw)), dotR + 1.4, Paint()..color = dot);
+          Offset(tx, y(slice[t].raw)),
+          dotR + 1.4,
+          Paint()..color = dot,
+        );
       }
     }
 
-    final end = Offset(x(slice.length - 1), y(slice.last.trend));
-    canvas.drawCircle(
+    // Today's point, arriving last — with a pop, since it is the reading that matters.
+    final endK = Ease.settle.transform(
+      ((progress - 0.85) / 0.15).clamp(0.0, 1.0),
+    );
+    if (endK > 0) {
+      final end = Offset(x(slice.length - 1), y(slice.last.trend));
+      canvas.drawCircle(
         end,
-        5.4,
+        9 * endK,
+        Paint()..color = accent.withValues(alpha: 0.12),
+      );
+      canvas.drawCircle(
+        end,
+        5.4 * endK,
         Paint()
           ..color = accent.withValues(alpha: 0.3)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.5);
-    canvas.drawCircle(end, 3, Paint()..color = accent);
+          ..strokeWidth = 1.5,
+      );
+      canvas.drawCircle(end, 3.2 * endK, Paint()..color = accent);
+    }
   }
 
   @override
   bool shouldRepaint(_TrendPainter old) =>
-      old.touched != touched || old.slice != slice || old.accent != accent;
+      old.progress != progress ||
+      old.touched != touched ||
+      old.slice != slice ||
+      old.accent != accent;
 }
 
 // -------------------------------------------------------------------- intake
@@ -466,8 +582,12 @@ class IntakeBar extends StatelessWidget {
   final Map<Meal, int> byMeal;
   final int total;
   final int target;
-  const IntakeBar(
-      {super.key, required this.byMeal, required this.total, required this.target});
+  const IntakeBar({
+    super.key,
+    required this.byMeal,
+    required this.total,
+    required this.target,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -476,80 +596,123 @@ class IntakeBar extends StatelessWidget {
     final scale = math.max(math.max(total, target), 1);
     final left = math.max(0, target - total);
 
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      ClipRRect(
-        borderRadius: BorderRadius.circular(9),
-        child: Container(
-          height: 32,
-          color: c.sunken,
-          child: Stack(children: [
-            Row(children: [
-              for (var i = 0; i < Meal.values.length; i++)
-                if ((byMeal[Meal.values[i]] ?? 0) > 0)
-                  Expanded(
-                    flex: ((byMeal[Meal.values[i]] ?? 0) * 1000 ~/ scale),
-                    child: Container(
-                      color: c.accent.withValues(alpha: 0.58 + i * 0.14),
-                      alignment: Alignment.centerLeft,
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        alignment: Alignment.centerLeft,
-                        child: Text(Meal.values[i].label,
-                            maxLines: 1,
-                            style: TextStyle(
-                                color: c.onAccent,
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w600)),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(9),
+          child: Container(
+            height: 32,
+            color: c.sunken,
+            child: Stack(
+              children: [
+                Row(
+                  children: [
+                    for (var i = 0; i < Meal.values.length; i++)
+                      if ((byMeal[Meal.values[i]] ?? 0) > 0)
+                        Expanded(
+                          flex: ((byMeal[Meal.values[i]] ?? 0) * 1000 ~/ scale),
+                          child: Container(
+                            color: c.accent.withValues(alpha: 0.58 + i * 0.14),
+                            alignment: Alignment.centerLeft,
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: Text(
+                                Meal.values[i].label,
+                                maxLines: 1,
+                                style: TextStyle(
+                                  color: c.onAccent,
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                    if (left > 0)
+                      Expanded(
+                        flex: left * 1000 ~/ scale,
+                        child: Container(
+                          alignment: Alignment.centerLeft,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              '$left left',
+                              maxLines: 1,
+                              style: mono(c, size: 10.5, color: c.ink3),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                if (over)
+                  Positioned(
+                    left: null,
+                    child: FractionallySizedBox(
+                      widthFactor: target / scale,
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: Container(
+                          width: 2,
+                          height: 32,
+                          color: c.ink.withValues(alpha: 0.65),
+                        ),
                       ),
                     ),
                   ),
-              if (left > 0)
-                Expanded(
-                  flex: left * 1000 ~/ scale,
-                  child: Container(
-                    alignment: Alignment.centerLeft,
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      alignment: Alignment.centerLeft,
-                      child: Text('$left left',
-                          maxLines: 1,
-                          style: mono(c, size: 10.5, color: c.ink3)),
-                    ),
-                  ),
-                ),
-            ]),
-            if (over)
-              Positioned(
-                left: null,
-                child: FractionallySizedBox(
-                  widthFactor: target / scale,
-                  child: Align(
-                    alignment: Alignment.centerRight,
-                    child: Container(width: 2, height: 32, color: c.ink.withValues(alpha: 0.65)),
-                  ),
-                ),
-              ),
-          ]),
+              ],
+            ),
+          ),
         ),
-      ),
-      const SizedBox(height: 8),
-      Wrap(spacing: 12, runSpacing: 4, children: [
-        for (final m in Meal.values)
-          if ((byMeal[m] ?? 0) > 0)
-            Text.rich(TextSpan(children: [
-              TextSpan(text: '${m.label} ', style: TextStyle(fontSize: 11, color: c.ink3)),
-              TextSpan(text: '${byMeal[m]}', style: mono(c, size: 11, color: c.ink2)),
-            ])),
-        Text.rich(TextSpan(children: [
-          if (over) TextSpan(text: 'over by ', style: TextStyle(fontSize: 11, color: c.warn)),
-          TextSpan(
-              text: '${over ? total - target : left}',
-              style: mono(c, size: 11, color: over ? c.warn : c.ink2)),
-          if (!over) TextSpan(text: ' left', style: TextStyle(fontSize: 11, color: c.ink3)),
-        ])),
-      ]),
-    ]);
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 12,
+          runSpacing: 4,
+          children: [
+            for (final m in Meal.values)
+              if ((byMeal[m] ?? 0) > 0)
+                Text.rich(
+                  TextSpan(
+                    children: [
+                      TextSpan(
+                        text: '${m.label} ',
+                        style: TextStyle(fontSize: 11, color: c.ink3),
+                      ),
+                      TextSpan(
+                        text: '${byMeal[m]}',
+                        style: mono(c, size: 11, color: c.ink2),
+                      ),
+                    ],
+                  ),
+                ),
+            Text.rich(
+              TextSpan(
+                children: [
+                  if (over)
+                    TextSpan(
+                      text: 'over by ',
+                      style: TextStyle(fontSize: 11, color: c.warn),
+                    ),
+                  TextSpan(
+                    text: '${over ? total - target : left}',
+                    style: mono(c, size: 11, color: over ? c.warn : c.ink2),
+                  ),
+                  if (!over)
+                    TextSpan(
+                      text: ' left',
+                      style: TextStyle(fontSize: 11, color: c.ink3),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
   }
 }

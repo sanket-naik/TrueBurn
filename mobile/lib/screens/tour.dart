@@ -23,6 +23,7 @@ import 'package:flutter/material.dart';
 
 import '../splash.dart';
 import '../theme.dart';
+import '../widgets/motion.dart';
 import '../widgets/primitives.dart';
 
 class TourPage {
@@ -32,7 +33,13 @@ class TourPage {
 
   /// Drawn, never a screenshot — a screenshot goes stale the moment the UI moves, and
   /// these have to explain an idea rather than show a layout.
-  final Widget Function(Palette c) art;
+  ///
+  /// [t] runs 0 to 1 each time the page becomes the current one, so every picture
+  /// plays out its idea in front of the reader: the equation assembles, the three
+  /// inputs tick off, the label climbs from Estimated to Measured, the reminder
+  /// arrives and is answered. A still picture of each said the same thing to nobody
+  /// in particular.
+  final Widget Function(Palette c, Animation<double> t) art;
 
   const TourPage({
     required this.eyebrow,
@@ -83,190 +90,354 @@ final tourPages = <TourPage>[
 
 // ------------------------------------------------------------------------ art
 
-Widget _equationArt(Palette c) => Column(
-  mainAxisSize: MainAxisSize.min,
-  children: [
-    LogoMark(size: 64, color: c.accent),
-    const SizedBox(height: 26),
-    Container(
-      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
-      decoration: BoxDecoration(
-        color: c.sunken,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: c.line),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text('what you ate  −  what you lost', style: sans(c, size: 12.5, color: c.ink2)),
-          const SizedBox(height: 7),
-          Container(height: 1, width: 190, color: c.line),
-          const SizedBox(height: 7),
-          Num('your real daily burn', size: 12.5, color: c.accent),
-        ],
-      ),
-    ),
-  ],
-);
+/// The share of [t] that falls inside [a]..[b], eased — for staging parts of a picture.
+double _phase(Animation<double> t, double a, double b, [Curve curve = Ease.enter]) =>
+    curve.transform(((t.value - a) / (b - a)).clamp(0.0, 1.0));
 
-Widget _logArt(Palette c) => Row(
-  mainAxisAlignment: MainAxisAlignment.center,
-  children: [
-    for (final t in const [
-      (Icons.monitor_weight_outlined, 'weight'),
-      (Icons.restaurant_outlined, 'food'),
-      (Icons.water_drop_outlined, 'water'),
-    ]) ...[
-      Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 62,
-            height: 62,
-            decoration: BoxDecoration(
-              color: c.accentSoft,
-              borderRadius: BorderRadius.circular(18),
+Widget _rise(double k, Widget child, {double dy = 10}) => Opacity(
+      opacity: k.clamp(0.0, 1.0),
+      child: Transform.translate(offset: Offset(0, (1 - k) * dy), child: child),
+    );
+
+Widget _equationArt(Palette c, Animation<double> t) => AnimatedBuilder(
+      animation: t,
+      builder: (context, _) {
+        final logo = _phase(t, 0, 0.35, Ease.settle);
+        final a = _phase(t, 0.2, 0.5);
+        final b = _phase(t, 0.32, 0.62);
+        final rule = _phase(t, 0.5, 0.75);
+        final out = _phase(t, 0.65, 0.95);
+        return Column(mainAxisSize: MainAxisSize.min, children: [
+          Transform.scale(
+            scale: 0.6 + 0.4 * logo,
+            child: Opacity(
+              opacity: logo.clamp(0.0, 1.0),
+              child: LogoMark(size: 64, color: c.accent),
             ),
-            child: Icon(t.$1, size: 27, color: c.accent),
           ),
-          const SizedBox(height: 9),
-          Text(t.$2.toUpperCase(), style: labelStyle(c)),
-        ],
-      ),
-      if (t.$2 != 'water') const SizedBox(width: 16),
-    ],
-  ],
-);
-
-/// The three modes as a filling bar — the same idea the Today chip reports, so the tour
-/// is teaching the actual UI rather than a metaphor for it.
-Widget _confidenceArt(Palette c) => Column(
-  mainAxisSize: MainAxisSize.min,
-  children: [
-    SizedBox(
-      height: 34,
-      child: Row(
-        children: [
-          for (final step in const [
-            ('Estimated', 0.0),
-            ('Part measured', 0.55),
-            ('Measured', 1.0),
-          ]) ...[
-            Expanded(
-              child: Container(
-                height: 34,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: step.$2 == 0
-                      ? c.sunken
-                      : c.accent.withValues(alpha: 0.22 + 0.78 * step.$2),
-                  borderRadius: BorderRadius.circular(9),
-                  border: step.$2 == 0 ? Border.all(color: c.line) : null,
-                ),
-                child: Text(
-                  step.$1,
-                  style: sans(
-                    c,
-                    size: 10.5,
-                    color: step.$2 > 0.5 ? c.onAccent : c.ink2,
-                    weight: FontWeight.w600,
+          const SizedBox(height: 26),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+            decoration: BoxDecoration(
+              color: c.surface,
+              borderRadius: BorderRadius.circular(16),
+              boxShadow: cardShadow(c),
+              border: c.dark ? Border.all(color: c.line) : null,
+            ),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Row(mainAxisSize: MainAxisSize.min, children: [
+                Transform.translate(
+                  offset: Offset(-14 * (1 - a), 0),
+                  child: Opacity(
+                    opacity: a,
+                    child: Text('what you ate', style: sans(c, size: 13, color: c.ink2)),
                   ),
                 ),
-              ),
-            ),
-            if (step.$2 != 1.0) const SizedBox(width: 6),
-          ],
-        ],
-      ),
-    ),
-    const SizedBox(height: 10),
-    Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Text('day 1', style: mono(c, size: 10, color: c.ink3)),
-        Text('about week 3', style: mono(c, size: 10, color: c.ink3)),
-      ],
-    ),
-  ],
-);
-
-Widget _reminderArt(Palette c) => Container(
-  padding: const EdgeInsets.all(14),
-  decoration: BoxDecoration(
-    color: c.surface,
-    borderRadius: BorderRadius.circular(16),
-    border: Border.all(color: c.line),
-    boxShadow: [
-      BoxShadow(
-        color: Colors.black.withValues(alpha: 0.06),
-        blurRadius: 18,
-        offset: const Offset(0, 6),
-      ),
-    ],
-  ),
-  child: Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Row(
-        children: [
-          LogoMark(size: 17, color: c.accent),
-          const SizedBox(width: 8),
-          Text('TrueBurn', style: sans(c, size: 11.5, color: c.ink3)),
-          const Spacer(),
-          Text('now', style: sans(c, size: 11.5, color: c.ink3)),
-        ],
-      ),
-      const SizedBox(height: 8),
-      Text(
-        'Drink water',
-        style: sans(c, size: 14, color: c.ink, weight: FontWeight.w700),
-      ),
-      Text('Time for a glass.', style: sans(c, size: 12.5, color: c.ink2)),
-      const SizedBox(height: 12),
-      Row(
-        children: [
-          for (final a in const ['Done', 'In 30 min', 'Skip']) ...[
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
-              decoration: BoxDecoration(
-                color: a == 'Done' ? c.accent : c.sunken,
-                borderRadius: BorderRadius.circular(20),
-              ),
-              child: Text(
-                a,
-                style: sans(
-                  c,
-                  size: 11.5,
-                  color: a == 'Done' ? c.onAccent : c.ink2,
-                  weight: FontWeight.w600,
+                Transform.translate(
+                  offset: Offset(14 * (1 - b), 0),
+                  child: Opacity(
+                    opacity: b,
+                    child: Text('  −  what you lost', style: sans(c, size: 13, color: c.ink2)),
+                  ),
                 ),
+              ]),
+              const SizedBox(height: 8),
+              // The rule draws out from the middle, like the line of a fraction.
+              Container(height: 1.5, width: 200 * rule, color: c.accent.withValues(alpha: 0.5)),
+              const SizedBox(height: 8),
+              _rise(out, Num('your real daily burn', size: 13, color: c.accent), dy: 8),
+            ]),
+          ),
+        ]);
+      },
+    );
+
+Widget _logArt(Palette c, Animation<double> t) => AnimatedBuilder(
+      animation: t,
+      builder: (context, _) => Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+        for (final (i, tile) in const [
+          (Icons.monitor_weight_outlined, 'weight'),
+          (Icons.restaurant_outlined, 'food'),
+          (Icons.water_drop_outlined, 'water'),
+        ].indexed) ...[
+          Builder(builder: (_) {
+            final pop = _phase(t, 0.08 * i, 0.35 + 0.08 * i, Ease.settle);
+            final tick = _phase(t, 0.5 + 0.12 * i, 0.72 + 0.12 * i, Ease.settle);
+            return Opacity(
+              opacity: pop.clamp(0.0, 1.0),
+              child: Transform.scale(
+                scale: 0.6 + 0.4 * pop,
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  SizedBox(
+                    width: 70,
+                    height: 70,
+                    child: Stack(clipBehavior: Clip.none, children: [
+                      Container(
+                        width: 66,
+                        height: 66,
+                        decoration: BoxDecoration(
+                          color: c.accentSoft,
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Icon(tile.$1, size: 28, color: c.accent),
+                      ),
+                      // Each input gets its tick in turn — the three things, done.
+                      Positioned(
+                        right: -2,
+                        top: -4,
+                        child: Transform.scale(
+                          scale: tick,
+                          child: Container(
+                            width: 22,
+                            height: 22,
+                            decoration: BoxDecoration(
+                              color: c.accent,
+                              shape: BoxShape.circle,
+                              border: Border.all(color: c.ground, width: 2.5),
+                            ),
+                            child: Icon(Icons.check_rounded, size: 13, color: c.onAccent),
+                          ),
+                        ),
+                      ),
+                    ]),
+                  ),
+                  const SizedBox(height: 9),
+                  Text(tile.$2.toUpperCase(), style: labelStyle(c)),
+                ]),
+              ),
+            );
+          }),
+          if (i != 2) const SizedBox(width: 16),
+        ],
+      ]),
+    );
+
+/// The three modes as a filling bar — the same idea the Today chip reports, so the tour
+/// is teaching the actual UI rather than a metaphor for it. A marker travels along it
+/// while the chip above changes its word, which is exactly what will happen to the
+/// user over their first three weeks.
+Widget _confidenceArt(Palette c, Animation<double> t) => AnimatedBuilder(
+      animation: t,
+      builder: (context, _) {
+        final p = _phase(t, 0.1, 0.9, Curves.easeInOutCubic);
+        final label = p < 0.38 ? 'Estimated' : (p < 0.92 ? 'Part measured' : 'Measured');
+        return Column(mainAxisSize: MainAxisSize.min, children: [
+          AnimatedSwitcher(
+            duration: motion(context, Dur.quick),
+            child: StateChip(label, key: ValueKey(label), measured: label != 'Estimated'),
+          ),
+          const SizedBox(height: 16),
+          LayoutBuilder(builder: (context, box) {
+            final w = box.maxWidth;
+            return SizedBox(
+              height: 34,
+              child: Stack(clipBehavior: Clip.none, children: [
+                Row(children: [
+                  for (final (i, step) in const [
+                    ('Estimated', 0.0),
+                    ('Part measured', 0.55),
+                    ('Measured', 1.0),
+                  ].indexed) ...[
+                    Expanded(
+                      child: Builder(builder: (_) {
+                        final lit = (p * 3 - i).clamp(0.0, 1.0);
+                        final on = c.accent.withValues(alpha: 0.22 + 0.78 * step.$2);
+                        return Container(
+                          height: 34,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: Color.lerp(c.sunken, step.$2 == 0 ? c.warnSoft : on, lit),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: c.line.withValues(alpha: 1 - lit)),
+                          ),
+                          child: Text(
+                            step.$1,
+                            style: sans(
+                              c,
+                              size: 10.5,
+                              color: step.$2 > 0.5 && lit > 0.5
+                                  ? c.onAccent
+                                  : (step.$2 == 0 && lit > 0.5 ? c.warn : c.ink2),
+                              weight: FontWeight.w600,
+                            ),
+                          ),
+                        );
+                      }),
+                    ),
+                    if (i != 2) const SizedBox(width: 6),
+                  ],
+                ]),
+                // Where you are: a bead riding along the bottom edge.
+                Positioned(
+                  left: (w - 12) * p,
+                  bottom: -9,
+                  child: Container(
+                    width: 12,
+                    height: 12,
+                    decoration: BoxDecoration(
+                      color: c.surface,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: c.accent, width: 3),
+                    ),
+                  ),
+                ),
+              ]),
+            );
+          }),
+          const SizedBox(height: 16),
+          Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+            Text('day 1', style: mono(c, size: 10, color: c.ink3)),
+            Text('about week 3', style: mono(c, size: 10, color: c.ink3)),
+          ]),
+        ]);
+      },
+    );
+
+Widget _reminderArt(Palette c, Animation<double> t) => AnimatedBuilder(
+      animation: t,
+      builder: (context, _) {
+        // Drops in like a real notification, sits, then Done is pressed and answers.
+        final drop = _phase(t, 0, 0.3, Ease.settle);
+        final press = _phase(t, 0.55, 0.68, Curves.easeOut);
+        final release = _phase(t, 0.68, 0.85, Ease.settle);
+        final pressScale = 1 - 0.12 * press + 0.12 * release;
+        final done = t.value >= 0.68;
+        final toast = _phase(t, 0.72, 1.0);
+        return Column(mainAxisSize: MainAxisSize.min, children: [
+          Transform.translate(
+            offset: Offset(0, -40 * (1 - drop)),
+            child: Opacity(
+              opacity: drop.clamp(0.0, 1.0),
+              child: Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: c.surface,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: c.line),
+                  boxShadow: cardShadow(c, lift: 1.4),
+                ),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Row(children: [
+                    LogoMark(size: 17, color: c.accent),
+                    const SizedBox(width: 8),
+                    Text('TrueBurn', style: sans(c, size: 11.5, color: c.ink3)),
+                    const SizedBox(width: 60),
+                    Text('now', style: sans(c, size: 11.5, color: c.ink3)),
+                  ]),
+                  const SizedBox(height: 8),
+                  Text('Drink water',
+                      style: sans(c, size: 14, color: c.ink, weight: FontWeight.w600)),
+                  Text('Time for a glass.', style: sans(c, size: 12.5, color: c.ink2)),
+                  const SizedBox(height: 12),
+                  Row(children: [
+                    for (final a in const ['Done', 'In 30 min', 'Skip']) ...[
+                      Transform.scale(
+                        scale: a == 'Done' ? pressScale : 1,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+                          decoration: BoxDecoration(
+                            color: a == 'Done' ? c.accent : c.sunken,
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          child: Row(mainAxisSize: MainAxisSize.min, children: [
+                            if (a == 'Done' && done) ...[
+                              Icon(Icons.check_rounded, size: 13, color: c.onAccent),
+                              const SizedBox(width: 3),
+                            ],
+                            Text(a,
+                                style: sans(c,
+                                    size: 11.5,
+                                    color: a == 'Done' ? c.onAccent : c.ink2,
+                                    weight: FontWeight.w600)),
+                          ]),
+                        ),
+                      ),
+                      if (a != 'Skip') const SizedBox(width: 7),
+                    ],
+                  ]),
+                ]),
               ),
             ),
-            if (a != 'Skip') const SizedBox(width: 7),
-          ],
-        ],
-      ),
-    ],
-  ),
-);
+          ),
+          // And it counts: the water lands on today without the app being opened. Its
+          // space is reserved from the start, so its arrival moves nothing — it had
+          // been positioned past the art's box and landed on the page's eyebrow.
+          const SizedBox(height: 14),
+          Transform.translate(
+            offset: Offset(0, 8 * (1 - toast)),
+            child: Opacity(
+              opacity: toast,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                decoration: BoxDecoration(
+                  color: c.accentSoft,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(Icons.water_drop_rounded, size: 13, color: c.accent),
+                  const SizedBox(width: 5),
+                  Text('+250 ml on today',
+                      style: mono(c, size: 11.5, color: c.accent, weight: FontWeight.w700)),
+                ]),
+              ),
+            ),
+          ),
+        ]);
+      },
+    );
 
 // ----------------------------------------------------------------------- tour
 
 class TourScreen extends StatefulWidget {
   final VoidCallback onDone;
-  const TourScreen({super.key, required this.onDone});
+
+  /// What the two ways out are called. Replayed from Settings there is nothing to start
+  /// and nothing to skip, so it says Finish and Close instead.
+  final String doneLabel;
+  final String skipLabel;
+  const TourScreen({
+    super.key,
+    required this.onDone,
+    this.doneLabel = 'Start tracking',
+    this.skipLabel = 'Skip',
+  });
 
   @override
   State<TourScreen> createState() => _TourScreenState();
 }
 
-class _TourScreenState extends State<TourScreen> {
+class _TourScreenState extends State<TourScreen> with TickerProviderStateMixin {
   final _pager = PageController();
   int _page = 0;
+
+  /// One per page, each played once — the first time its page becomes current. A
+  /// single shared clock replayed on every page change made the arriving picture
+  /// vanish and restart halfway through the swipe that brought it in; per-page clocks
+  /// let a page seen before simply hold its finished picture.
+  late final List<AnimationController> _arts = [
+    for (final _ in tourPages)
+      AnimationController(vsync: this, duration: const Duration(milliseconds: 1700)),
+  ];
+
+  void _play(int i) {
+    final a = _arts[i];
+    if (a.value > 0) return;
+    a.duration = motion(context, const Duration(milliseconds: 1700));
+    a.forward();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _play(_page);
+  }
 
   @override
   void dispose() {
     _pager.dispose();
+    for (final a in _arts) {
+      a.dispose();
+    }
     super.dispose();
   }
 
@@ -303,7 +474,7 @@ class _TourScreenState extends State<TourScreen> {
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                   ),
                   child: Text(
-                    'Skip',
+                    widget.skipLabel,
                     style: sans(c, size: 13.5, color: c.ink2, weight: FontWeight.w600),
                   ),
                 ),
@@ -313,8 +484,12 @@ class _TourScreenState extends State<TourScreen> {
               child: PageView.builder(
                 controller: _pager,
                 itemCount: tourPages.length,
-                onPageChanged: (i) => setState(() => _page = i),
-                itemBuilder: (ctx, i) => _Page(tourPages[i]),
+                onPageChanged: (i) {
+                  setState(() => _page = i);
+                  _play(i);
+                },
+                itemBuilder: (ctx, i) =>
+                    _Page(tourPages[i], index: i, pager: _pager, t: _arts[i]),
               ),
             ),
             Padding(
@@ -340,7 +515,7 @@ class _TourScreenState extends State<TourScreen> {
                     ],
                   ),
                   const SizedBox(height: 20),
-                  PrimaryButton(_isLast ? 'Start tracking' : 'Next', onTap: _next),
+                  PrimaryButton(_isLast ? widget.doneLabel : 'Next', onTap: _next),
                 ],
               ),
             ),
@@ -353,7 +528,10 @@ class _TourScreenState extends State<TourScreen> {
 
 class _Page extends StatelessWidget {
   final TourPage page;
-  const _Page(this.page);
+  final int index;
+  final PageController pager;
+  final Animation<double> t;
+  const _Page(this.page, {required this.index, required this.pager, required this.t});
 
   @override
   Widget build(BuildContext context) {
@@ -371,18 +549,50 @@ class _Page extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               // The art gets a fixed block so the headline lands at the same height on
-              // every page — otherwise paging reads as the text jumping around.
-              SizedBox(height: 200, child: Center(child: page.art(c))),
+              // every page — otherwise paging reads as the text jumping around. It
+              // also moves a little FASTER than the swipe (parallax), so the picture
+              // and the words read as two layers rather than one sliding sheet.
+              //
+              // Faster, and gone by the time its page is 60% off screen. It was
+              // slower — it lagged the page — so a picture leaving to the left trailed
+              // a third of a screen behind its own page and sat half-visible at the
+              // edge of the next one, at 40% opacity, until the swipe had fully
+              // settled. Reported from a phone; the frames showed it plainly.
+              SizedBox(
+                height: 210,
+                child: AnimatedBuilder(
+                  animation: pager,
+                  builder: (context, child) {
+                    final at = pager.hasClients && pager.position.haveDimensions
+                        ? (pager.page ?? 0) - index
+                        : 0.0;
+                    return Transform.translate(
+                      offset: Offset(-at * box.maxWidth * 0.3, 0),
+                      child: Opacity(
+                        opacity: (1 - at.abs() / 0.6).clamp(0.0, 1.0),
+                        child: child,
+                      ),
+                    );
+                  },
+                  // The picture keeps its size when the phone's text is enlarged. Its
+                  // words repeat what the body says — and the body does grow — while the
+                  // block it sits in cannot, so enlarged it spilled out of the bottom.
+                  child: MediaQuery.withClampedTextScaling(
+                    maxScaleFactor: 1,
+                    child: Center(child: page.art(c, t)),
+                  ),
+                ),
+              ),
               const SizedBox(height: 30),
               Text(page.eyebrow, style: labelStyle(c).copyWith(color: c.accent)),
               const SizedBox(height: 10),
               Text(
                 page.title,
                 style: TextStyle(
-                  fontSize: 27,
-                  height: 1.2,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: -0.5,
+                  fontSize: 28,
+                  height: 1.18,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: -0.7,
                   color: c.ink,
                 ),
               ),

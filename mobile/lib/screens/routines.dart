@@ -9,8 +9,9 @@ import '../notifications.dart';
 import '../sheets/sheets.dart';
 import '../store.dart';
 import '../theme.dart';
-import '../widgets/week_grid.dart';
+import '../widgets/motion.dart';
 import '../widgets/primitives.dart';
+import '../widgets/week_grid.dart';
 
 class RoutinesScreen extends StatefulWidget {
   final Store store;
@@ -43,6 +44,10 @@ class _RoutinesScreenState extends State<RoutinesScreen> {
           // No notifications: every routine below this line is inert, so this is the one
           // place in the app that gets to shout. A soft Notice was tried first and read
           // as a tip — the wrong register for "nothing on this screen works".
+          // Never asked is not refused. Until the prompt has been answered there is
+          // no refusal to report — and while it is on screen this would be shouting
+          // "switched off" behind the question that is about to switch it on.
+          if (!p.notifications && !s.notifAsked) return const SizedBox.shrink();
           if (!p.notifications) {
             final c = AppTheme.of(context);
             return Padding(
@@ -167,9 +172,10 @@ class _RoutinesScreenState extends State<RoutinesScreen> {
       (a, r) => a + missedTimes(r, dow, nowMin, s.paused, today).length,
     );
 
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(18, 12, 18, 40),
-      children: [
+    return StaggerScope(
+      child: ListView(
+      padding: const EdgeInsets.fromLTRB(18, 10, 18, 40),
+      children: _staggered([
         Row(
           children: [
             Expanded(child: Text('Routines', style: screenTitle(c))),
@@ -241,7 +247,11 @@ class _RoutinesScreenState extends State<RoutinesScreen> {
           const SizedBox(height: 18),
         ],
 
-        _permissionNotice(),
+        // Only once there is something for the OS to withhold. This used to show on a
+        // fresh install with no routines at all — "reminders may arrive late" about
+        // reminders that did not exist, and, before the ask moved to the first
+        // routine, "reminders are switched off" at someone who had never been asked.
+        if (active.isNotEmpty || s.weighAt != null) _permissionNotice(),
 
         Row(
           children: [
@@ -285,9 +295,15 @@ class _RoutinesScreenState extends State<RoutinesScreen> {
             const SizedBox(height: 11),
           ],
         ],
-      ],
-    );
+      ]),
+    ));
   }
+
+  /// Everything on the screen arrives in reading order, as it does on Today — the
+  /// two tabs should feel like one app.
+  List<Widget> _staggered(List<Widget> kids) => [
+    for (final (i, w) in kids.indexed) Entrance(index: math.min(i, 10), child: w),
+  ];
 
   void _pauseAll() {
     final c = AppTheme.of(context);
@@ -342,45 +358,63 @@ class _RoutinesScreenState extends State<RoutinesScreen> {
   }
 
   /// First run: the two reminders that pay for themselves, with the reason each earns it.
-  Widget _starters(Palette c) => Container(
-    padding: const EdgeInsets.all(16),
-    decoration: BoxDecoration(
-      border: Border.all(color: c.line),
-      borderRadius: BorderRadius.circular(14),
-    ),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          'No routines yet. These two pay for themselves — a water reminder logs the '
-          'water for you, and a meal reminder keeps your log complete enough for '
-          'TrueBurn to measure anything.',
-          style: sans(c),
+  Widget _starters(Palette c) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text(
+        'No routines yet. These two pay for themselves — one tap starts either, and '
+        'you can change the times after.',
+        style: sans(c, size: 13, color: c.ink2),
+      ),
+      const SizedBox(height: 12),
+      for (final (type, icon, title, why) in const [
+        (
+          RoutineType.water,
+          Icons.water_drop_rounded,
+          'Water reminders',
+          'Every two hours through the day. Ticking one logs the water for you.',
         ),
-        const SizedBox(height: 12),
-        Row(
-          children: [
-            Expanded(
-              child: Pill(
-                'Water reminders',
-                tone: c.accent,
-                onTap: () =>
-                    setState(() => s.upsertRoutine(s.newRoutine(RoutineType.water))),
-              ),
-            ),
-            const SizedBox(width: 9),
-            Expanded(
-              child: Pill(
-                'Meal reminders',
-                tone: c.accent,
-                onTap: () =>
-                    setState(() => s.upsertRoutine(s.newRoutine(RoutineType.food))),
-              ),
-            ),
-          ],
+        (
+          RoutineType.food,
+          Icons.restaurant_rounded,
+          'Meal reminders',
+          'Keeps the food log complete enough for TrueBurn to measure anything.',
         ),
+      ]) ...[
+        Panel(
+          onTap: () {
+            final r = s.newRoutine(type);
+            final u = s.undoable(() => s.upsertRoutine(r));
+            Haptics.success();
+            setState(() {});
+            showUndo(context, '$title started', u.revert, icon: icon);
+            s.askForRemindersOnce();
+          },
+          child: Row(children: [
+            Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                color: Color.alphaBlend(c.accent.withValues(alpha: 0.10), c.surface),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Icon(icon, color: c.accent, size: 22),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(title, style: cardTitle(c)),
+                const SizedBox(height: 2),
+                Text(why, style: sans(c, size: 12.5, color: c.ink2)),
+              ]),
+            ),
+            const SizedBox(width: 8),
+            Icon(Icons.add_circle_rounded, color: c.accent, size: 26),
+          ]),
+        ),
+        const SizedBox(height: 10),
       ],
-    ),
+    ],
   );
 
   Widget _card(Palette c, Routine r, int nowMin, int dow, String today) {
@@ -479,17 +513,26 @@ class _RoutinesScreenState extends State<RoutinesScreen> {
                         SlotState.upcoming => (c.ink3.withValues(alpha: 0.28), null),
                         SlotState.untracked => (null, c.line),
                       };
-                      return AnimatedContainer(
-                        duration: const Duration(milliseconds: 220),
-                        curve: Curves.easeOut,
-                        width: 8,
-                        height: 8,
-                        decoration: BoxDecoration(
-                          color: fill,
-                          border: border != null
-                              ? Border.all(color: border, width: 1.5)
-                              : null,
-                          shape: BoxShape.circle,
+                      // A slot turning done pops — up past size and back — so a tick
+                      // lands on the pip it filled, not just in the count beside it.
+                      return TweenAnimationBuilder<double>(
+                        key: ValueKey('$t${st == SlotState.done}'),
+                        tween: Tween(begin: st == SlotState.done ? 0.4 : 1, end: 1),
+                        duration: motion(context, const Duration(milliseconds: 420)),
+                        curve: Ease.settle,
+                        builder: (_, k, child) => Transform.scale(scale: k, child: child),
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 220),
+                          curve: Curves.easeOut,
+                          width: 10,
+                          height: 10,
+                          decoration: BoxDecoration(
+                            color: fill,
+                            border: border != null
+                                ? Border.all(color: border, width: 1.5)
+                                : null,
+                            shape: BoxShape.circle,
+                          ),
                         ),
                       );
                     },
@@ -555,7 +598,10 @@ class _RoutinesScreenState extends State<RoutinesScreen> {
                               ? 'Missed ${ampm(miss.first)} — tick'
                               : 'Tick ${ampm(next)}',
                           tone: miss.isNotEmpty ? c.warn : c.accent,
-                          onTap: () => setState(() => s.tick(r.id, next)),
+                          onTap: () {
+                            Haptics.success();
+                            setState(() => s.tick(r.id, next));
+                          },
                         )
                       // A lone Pause button floating beside an empty gap reads as a layout
                       // bug. When there is nothing left to tick, say so in that space.

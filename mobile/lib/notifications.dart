@@ -27,6 +27,14 @@ import 'domain/clock.dart';
 import 'domain/routine.dart';
 
 const channelId = 'routines';
+
+/// Its own channel, so the morning nudge can be silenced in Android's settings without
+/// silencing the routines the user built — they are different promises.
+const weighChannelId = 'weigh_in';
+
+/// The payload a weigh-in reminder carries: tapping it opens the weigh-in, not just
+/// the app.
+const weighPayload = 'weigh';
 const actionDone = 'DONE';
 const actionSnooze = 'SNOOZE';
 const actionSkip = 'SKIP';
@@ -105,6 +113,10 @@ void onBackgroundResponse(NotificationResponse r) {
 }
 
 void _onForegroundResponse(NotificationResponse r) {
+  if (r.payload == weighPayload) {
+    Notifications.openWeighIn.value++;
+    return;
+  }
   if (r.actionId != actionDone) return;
   final p = r.payload;
   if (p != null && p.contains('|')) _queue(p);
@@ -159,6 +171,12 @@ class Notifications {
         description: 'Reminders you created.',
         importance: Importance.defaultImportance,
       ));
+      await _android.createNotificationChannel(const AndroidNotificationChannel(
+        weighChannelId,
+        'Weigh-in reminder',
+        description: 'One nudge each morning, skipped once you have weighed in.',
+        importance: Importance.defaultImportance,
+      ));
       // Read, not requested: this only reports what Android already allows. The ask
       // belongs with the notification prompt, where the user has context.
       _exactAllowed = await _android.canScheduleExactNotifications() ?? false;
@@ -199,30 +217,47 @@ class Notifications {
       );
     }
     _ready = true;
+
+    // Opened BY a weigh-in reminder, from cold: no response callback fires for that —
+    // the launch itself is the tap — so it is read here and left for the Shell.
+    try {
+      final launch = Platform.isAndroid
+          ? await _android.getNotificationAppLaunchDetails()
+          : await _ios.getNotificationAppLaunchDetails();
+      if (launch?.didNotificationLaunchApp == true &&
+          launch?.notificationResponse?.payload == weighPayload) {
+        openWeighIn.value++;
+      }
+    } catch (_) {
+      // Only a shortcut; the app opens normally without it.
+    }
   }
 
-  /// Ask for the notification permission — deliberately *not* at init.
+  /// Bumped when a weigh-in reminder is tapped. The Shell listens and opens the
+  /// weigh-in sheet — the reminder's whole job is to get a number in, so it should
+  /// land on the one control that does that.
+  static final ValueNotifier<int> openWeighIn = ValueNotifier(0);
+
+  /// Ask for the notification permission — deliberately *not* at init, and no longer
+  /// on the app's first frame either.
   ///
-  /// Requesting on the very first frame, before the app has said what reminders are or
-  /// why they exist, is the reliable way to get denied: the user is answering a
-  /// question they have no context for, and on both platforms a denial is close to
-  /// permanent — the app cannot re-prompt, only send them to Settings.
+  /// Requesting before the app has said what reminders are or why they exist is the
+  /// reliable way to get denied: the user is answering a question they have no context
+  /// for, and on both platforms a denial is close to permanent — the app cannot
+  /// re-prompt, only send them to Settings. So this runs when the user creates their
+  /// first routine, the one moment the answer obviously matters.
   ///
-  /// This runs once the tour has had its say instead. Nothing breaks if it is refused:
-  /// scheduling still succeeds, the notifications simply do not display.
-  static Future<void> requestPermission() async {
+  /// It asks for notifications ONLY. It used to follow up by opening Android's "Alarms
+  /// & reminders" settings page for exact timing, unprompted — a full-screen system
+  /// page dropped on someone who had just tapped "Allow". Exact timing is now offered
+  /// on the Routines screen, explained, behind a button the user presses themselves.
+  /// Refusing either costs punctuality or display, never the schedule itself.
+  static Future<void> requestNotifications() async {
     if (!_ready) return;
     if (Platform.isAndroid) {
       // Android 13+ requires an explicit grant; without it nothing ever appears.
       await _android.requestNotificationsPermission();
-      // Android 14+ additionally withholds exact alarms until asked. This opens a system
-      // settings page rather than a dialog, which is why it waits for this moment — the
-      // user has just been told what reminders are for. Refusal costs punctuality, not
-      // the feature, so the result is recorded and never blocks.
-      if (!(await _android.canScheduleExactNotifications() ?? false)) {
-        await _android.requestExactAlarmsPermission();
-      }
-_exactAllowed = await _android.canScheduleExactNotifications() ?? false;
+      _exactAllowed = await _android.canScheduleExactNotifications() ?? false;
       permissions.value = (
         notifications: await _android.areNotificationsEnabled() ?? true,
         exact: _exactAllowed,
@@ -350,15 +385,23 @@ _exactAllowed = await _android.canScheduleExactNotifications() ?? false;
   ///
   /// The OS schedule is a *projection* of the routines, never a thing mutated in place,
   /// so it can always be reconstructed from scratch. Cheap enough to run on any change.
+  ///
+  /// [weighIn] is the weigh-in reminder's plan (`domain/reminders.dart`): one-off times
+  /// for the week ahead. Quiet hours do not apply to it — its time is one the user
+  /// chose for exactly this, so dropping it for falling inside a window they set for
+  /// something else would be a silent contradiction. Pause-all does apply.
   static Future<void> syncAll(
     List<Routine> routines, {
     required String quietFrom,
     required String quietTo,
     required bool paused,
+    List<DateTime> weighIn = const [],
   }) async {
     if (!_ready) return;
     await cancelAll();
     if (paused) return;
+
+    await _scheduleWeighIn(weighIn);
 
     var slots = <_Slot>[];
     for (final r in routines) {
@@ -375,13 +418,16 @@ _exactAllowed = await _android.canScheduleExactNotifications() ?? false;
       }
     }
 
-    if (Platform.isIOS && slots.length > _iosPendingLimit) {
+    // The weigh-in reminders take their share of iOS's cap first: seven of them, every
+    // day, matter more than the fiftieth routine slot.
+    final limit = _iosPendingLimit - weighIn.length;
+    if (Platform.isIOS && slots.length > limit) {
       // Soonest first, so what survives is what fires next. Truncating is not silent
       // here even though iOS would have done it silently: the count is exposed through
       // `droppedFromSchedule` for the UI to surface.
       slots.sort((a, b) => a.when.compareTo(b.when));
-      droppedFromSchedule = slots.length - _iosPendingLimit;
-      slots = slots.take(_iosPendingLimit).toList();
+      droppedFromSchedule = slots.length - limit;
+      slots = slots.take(limit).toList();
     } else {
       droppedFromSchedule = 0;
     }
@@ -435,6 +481,47 @@ _exactAllowed = await _android.canScheduleExactNotifications() ?? false;
           ),
           payload: payload,
           matchDateTimeComponents: match,
+        );
+      }
+    }
+  }
+
+  static Future<void> _scheduleWeighIn(List<DateTime> times) async {
+    for (final t in times) {
+      final when = tz.TZDateTime(tz.local, t.year, t.month, t.day, t.hour, t.minute);
+      final id = ('weigh|${isoOf(t)}').hashCode & 0x7FFFFFFF;
+      // Plain wording, and nothing about streaks or "don't break the chain": §6 rule 4
+      // forbids rewarding weigh-in frequency — for some people that pattern does harm.
+      const title = 'Morning weigh-in';
+      const body = 'Before breakfast is best. TrueBurn reads the trend, so one heavy '
+          'morning is just one point.';
+      if (Platform.isAndroid) {
+        await _android.zonedSchedule(
+          id: id,
+          title: title,
+          body: body,
+          scheduledDate: when,
+          notificationDetails: const AndroidNotificationDetails(
+            weighChannelId,
+            'Weigh-in reminder',
+            importance: Importance.defaultImportance,
+            priority: Priority.defaultPriority,
+            playSound: false,
+          ),
+          payload: weighPayload,
+          scheduleMode: _androidMode,
+        );
+      } else if (Platform.isIOS) {
+        await _ios.zonedSchedule(
+          id: id,
+          title: title,
+          body: body,
+          scheduledDate: when,
+          notificationDetails: const DarwinNotificationDetails(
+            presentSound: false,
+            threadIdentifier: weighChannelId,
+          ),
+          payload: weighPayload,
         );
       }
     }
