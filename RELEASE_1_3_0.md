@@ -1,7 +1,10 @@
 # TrueBurn 1.3.0 (14): release text
 
-Nothing here has been published. The bundle is
-`mobile/build/app/outputs/bundle/release/app-release.aab`.
+1.3.0 (14) went live on the closed track on Nov 23, 2026. The store listing below was sent
+for review on Nov 28, 2026, and the production application was submitted the same day (its
+answers are at the end). Production access was granted, and 1.3.0 (14) was sent to
+production on Nov 29, 2026 (full rollout, 177 countries plus rest of world) and is live on
+Google Play. The bundle is `mobile/build/app/outputs/bundle/release/app-release.aab`.
 
 ## Release notes (closed testing, under 500 characters)
 
@@ -68,3 +71,24 @@ there.
   Ask for it: Play's Testing feedback page is empty.
 - `See the tour again` and `Common questions` need no network and no permission. 1.3.0
   adds no permission and no plugin.
+
+## Production application, submitted Nov 28, 2026
+
+Ease of recruiting: Very difficult. Expected first-year installs: 0 - 10K. The two "About
+your app" answers were kept from the Oct 29 application.
+
+| Question | Answer |
+|---|---|
+| How did you recruit testers? | First friends and family, invited by email. As that group could not hold 12 active testers, I then paid a testing provider (Testers Community), whose testers joined through a Google Group and tested from Nov 4 to Nov 20, 2026. |
+| Engagement | Testers covered setup, food, weight and water logging, reminders and Settings. Use was lighter than a real user's: TrueBurn needs near-daily logging for weeks before it measures TDEE, while most testers used it in short sessions, so Play shows few daily active users. |
+| Feedback summary | Collected through the provider's written report and, from friends, over WhatsApp. Main points: make the tour easy to find again, add in-app feedback, help, rate and share, and improve the store listing. Earlier rounds asked to edit logged food and fill in missed days. |
+| Changes made | 1.3.0 (Nov 23) adds Send feedback, common questions and a replayable tour, Rate and Share in Settings, a welcome-back screen and large-text fixes. The store listing was rewritten to explain the app clearly. Earlier: edit or undo any log, fill missed days, saved meals. |
+| Why it is ready | The engine is checked by a deterministic simulation (6 logger types, 120 days, 24 seeds), with the Dart port matching the TypeScript reference exactly, plus 115 automated tests. Play shows no crashes or ANRs. 1.3.0 was tested on an emulator, earlier builds on real phones. |
+| What was different this time | Added a paid testing provider so at least 12 testers stayed opted in for the full 14 days, released 1.3.0 from their report, rewrote the store listing, and added in-app Send feedback so testers can reach me directly instead of only over WhatsApp. |
+
+The Testers Community pre-filled answers were not used where untrue (testers "engaged
+actively", surveys and usability sessions, outreach to fitness enthusiasts, a newly built
+walkthrough).
+
+If Google refuses: forward the refusal email and payment proof to
+support@testerscommunity.com within 14 days, for a full refund or 14 more days of testing.
